@@ -101,7 +101,10 @@ class BridgeConfig:
                 "MQTT_BROKER/ANX_MQTT_URL is plaintext. Use mqtts:// (default) or set ANX_MQTT_INSECURE=true"
             )
         here = os.path.dirname(os.path.abspath(__file__))
-        default_map = os.path.join(here, "controller_map.xbox.json")
+        # Default map matches the Nexus `rasptank-mqtt` blueprint virtual controller
+        # (numeric ids 0..5 → Xbox layout). `controller_map.xbox.json` stays available
+        # for the stock Adeept layout via ANX_CONTROLLER_MAP.
+        default_map = os.path.join(here, "controller_map.anx.json")
         mqtt_ca = (
             env.get("MQTT_CA_FILE", "").strip()
             or env.get("ANX_MQTT_CA", "").strip()

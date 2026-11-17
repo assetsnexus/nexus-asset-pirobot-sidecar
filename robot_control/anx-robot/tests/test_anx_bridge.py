@@ -927,3 +927,49 @@ def test_control_socket_connected_helper(monkeypatch):
     assert bridge.control_socket_connected() is False
     bridge._ws_client_count = 2  # noqa: SLF001
     assert bridge.control_socket_connected() is True
+
+
+# --- Nexus blueprint virtual controller (numeric ids) -------------------------
+
+
+def _anx_map():
+    return load_map(
+        os.path.join(os.path.dirname(__file__), "..", "anx_bridge", "controller_map.anx.json")
+    )
+
+
+def test_numeric_axis_ids_drive_router():
+    router = CommandRouter()
+    apply_controller_message(_anx_map(), {"axes": {"1": -0.9}, "buttons": {}}, router)
+    assert any(a == "wsB" and isinstance(v, int) and v > 50 for a, v in router.calls)
+    assert ("forward", None) in router.calls
+
+
+def test_numeric_button_ids_map_to_blueprint_actions():
+    router = CommandRouter()
+    apply_controller_message(_anx_map(), {"axes": {}, "buttons": {"0": True}}, router)
+    assert router.last_action == "armDown"
+    router = CommandRouter()
+    apply_controller_message(_anx_map(), {"axes": {}, "buttons": {"5": True}}, router)
+    assert router.last_action == "grab"
+
+
+def test_zero_axis_releases_motion():
+    router = CommandRouter()
+    apply_controller_message(_anx_map(), {"axes": {"1": 0.0}, "buttons": {}}, router)
+    assert ("DS", None) in router.calls
+    router = CommandRouter()
+    apply_controller_message(_anx_map(), {"axes": {"0": 0.0}, "buttons": {}}, router)
+    assert ("TS", None) in router.calls
+
+
+def test_blueprint_action_aliases():
+    r = CommandRouter()
+    assert r.execute("arm_up")
+    assert r.last_action == "armUp"
+    assert r.execute("arm_down")
+    assert r.last_action == "armDown"
+    assert r.execute("release")
+    assert r.last_action == "loose"
+    assert r.execute("stop")
+    assert ("DS", None) in r.calls

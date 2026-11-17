@@ -37,6 +37,37 @@ MOTION = {
 }
 KNOWN = DRIVE | ARM | CAMERA | MODES | SWITCHES | MOTION | {"wsB", "allStop"}
 
+# Blueprint action ids → sidecar action names. The Nexus blueprint is the
+# contract (snake_case, e.g. `arm_up`); the vendor/overlay vocabulary is
+# camelCase (`armUp`). Normalise here instead of renaming the blueprint.
+ALIASES = {
+    "arm_up": "armUp",
+    "arm_down": "armDown",
+    "arm_stop": "armStop",
+    "hand_up": "handUp",
+    "hand_down": "handDown",
+    "hand_stop": "handStop",
+    "release": "loose",
+    "grab_release": "loose",
+    "camera_up": "up",
+    "camera_down": "down",
+    "camera_stop": "UDstop",
+    "look_left": "lookleft",
+    "look_right": "lookright",
+    "look_stop": "LRstop",
+    "turn_left": "left",
+    "turn_right": "right",
+    "stop": "allStop",
+    "police_off": "police_off",
+}
+
+
+def normalize_action(action: str) -> str:
+    """Blueprint action id → sidecar action name (identity when already known)."""
+    if not action:
+        return action
+    return ALIASES.get(action, action)
+
 
 class CommandRouter:
     def __init__(self, executor: Optional[Callable[..., None]] = None):
@@ -47,6 +78,7 @@ class CommandRouter:
         self.calls: list[tuple[str, Any]] = []
 
     def execute(self, action: str, value: Any = None, steps: Any = None) -> bool:
+        action = normalize_action(action)
         if not action or action not in KNOWN:
             logger.warning("unknown robot action %s", action)
             return False

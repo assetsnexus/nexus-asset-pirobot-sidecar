@@ -57,14 +57,55 @@ Overlay odometry defaults (not vendor): `wheelDiameterM=0.045`, `trackWidthM=0.1
 
 ```json
 {
-  "vcId": "xbox_mqtt",
-  "axes": { "lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0 },
-  "buttons": { "a": false, "b": false, "lb": false, "rb": false },
-  "ts": 1710000000000
+  "virtualControllerId": "xbox-mqtt",
+  "seq": 7,
+  "axes": { "0": -0.4, "1": -0.9 },
+  "buttons": { "0": true, "5": false }
 }
 ```
 
-Axis names and button ids follow the preset profile (e.g. `xbox_mqtt` clones Xbox layout).
+Axis and button keys are the **numeric ids from the asset node's
+`controller_mappings.virtualControllers`** (what the portal emits as
+`controller.axis.N` / `controller.btn.N`). The overlay also accepts the legacy
+`lx`/`ly`/`rx`/`ry`/`rt`/`lt` names and raw `ABS_*`/`BTN_*` ids.
+
+Numeric ids map onto the Xbox layout:
+
+| Axis id | evdev | Meaning (rasptank-mqtt blueprint) |
+|---|---|---|
+| `0` | `ABS_X` | turn (left stick X) |
+| `1` | `ABS_Y` | forward/backward (left stick Y) |
+| `2` | `ABS_RX` | camera pan (right stick X) |
+| `3` | `ABS_RY` | camera tilt (right stick Y) |
+
+| Button id | evdev | Meaning (rasptank-mqtt blueprint) |
+|---|---|---|
+| `0` | `BTN_SOUTH` | arm down |
+| `3` | `BTN_NORTH` | arm up |
+| `4` | `BTN_TL` | release |
+| `5` | `BTN_TR` | grab |
+
+The default controller map is `controller_map.anx.json` (matches the blueprint).
+Set `ANX_CONTROLLER_MAP` to use `controller_map.xbox.json` (stock Adeept layout)
+or a custom map.
+
+**Axis release stops the motion.** The node publishes the whole axis map on
+every change, so an axis returning to zero must issue the matching stop
+(`DS` for drive, `TS` for turn, `UDstop`/`LRstop`/`armStop`/`handStop`/`GLstop`
+for the rest). Without it the vendor `move()` keeps the last command.
+
+## Action aliases
+
+The overlay accepts the Nexus blueprint action ids directly and normalises them:
+
+| Blueprint id | Sidecar action |
+|---|---|
+| `arm_up` / `arm_down` | `armUp` / `armDown` |
+| `release` | `loose` |
+| `camera_up` / `camera_down` | `up` / `down` |
+| `look_left` / `look_right` | `lookleft` / `lookright` |
+| `turn_left` / `turn_right` | `left` / `right` |
+| `stop` | `allStop` |
 
 ## Presets
 

@@ -117,20 +117,90 @@ _BUTTON_ALIASES = {
     "back": "BTN_SELECT",
 }
 
+# The asset node publishes virtual-controller state keyed by the numeric ids from
+# `controller_mappings.virtualControllers` ("0", "1", ...), not by lx/ly/ABS_*.
+# Map those ids onto the Xbox layout the controller maps are written against.
+_NUMERIC_AXIS_ALIASES = {
+    "0": "ABS_X",
+    "1": "ABS_Y",
+    "2": "ABS_RX",
+    "3": "ABS_RY",
+}
+
+_NUMERIC_BUTTON_ALIASES = {
+    "0": "BTN_SOUTH",
+    "1": "BTN_EAST",
+    "2": "BTN_WEST",
+    "3": "BTN_NORTH",
+    "4": "BTN_TL",
+    "5": "BTN_TR",
+}
+
+# Stop action that releases the motion an axis drives. The node publishes the
+# whole axis map on every change, so an axis returning to zero must stop the
+# motor explicitly — the vendor `move()` keeps the last command otherwise.
+_AXIS_STOP_ACTIONS = {
+    "forward": "DS",
+    "backward": "DS",
+    "left": "TS",
+    "right": "TS",
+    "up": "UDstop",
+    "down": "UDstop",
+    "lookleft": "LRstop",
+    "lookright": "LRstop",
+    "armUp": "armStop",
+    "armDown": "armStop",
+    "handUp": "handStop",
+    "handDown": "handStop",
+    "grab": "GLstop",
+    "loose": "GLstop",
+}
+
+
+def resolve_axis_name(name: str) -> str:
+    """Contract axis id → evdev-style map key (numeric ids included)."""
+    return _AXIS_ALIASES.get(name) or _NUMERIC_AXIS_ALIASES.get(name) or name
+
+
+def resolve_button_name(name: str) -> str:
+    """Contract button id → evdev-style map key (numeric ids included)."""
+    return _BUTTON_ALIASES.get(name) or _NUMERIC_BUTTON_ALIASES.get(name) or name
+
+
+def stop_action_for_axis(mapping: dict, axis_name: str) -> Optional[str]:
+    """Stop action for the motion this axis drives, or None when it drives none."""
+    spec = (mapping.get("axes") or {}).get(axis_name)
+    if not spec:
+        return None
+    for key in ("negative", "positive"):
+        action = spec.get(key)
+        if action in _AXIS_STOP_ACTIONS:
+            return _AXIS_STOP_ACTIONS[action]
+    return None
+
 
 def apply_controller_message(mapping: dict, data: dict, router, deadman=None) -> bool:
-    """Map a ControllerStateMessage (lx/ly or ABS_*) onto robot actions."""
+    """Map a ControllerStateMessage (numeric ids, lx/ly, or ABS_*) onto robot actions."""
     acted = False
     for name, value in (data.get("axes") or {}).items():
         try:
             numeric = float(value)
         except (TypeError, ValueError):
             continue
-        for action, aval in axis_to_actions(mapping, _AXIS_ALIASES.get(name, name), numeric):
-            router.execute(action, aval)
+        mapped = _AXIS_ALIASES.get(name) or _NUMERIC_AXIS_ALIASES.get(name) or name
+        actions = axis_to_actions(mapping, mapped, numeric)
+        if actions:
+            for action, aval in actions:
+                router.execute(action, aval)
+            acted = True
+            continue
+        # Axis at rest (or inside the deadzone): release the motion it drove.
+        stop = stop_action_for_axis(mapping, mapped)
+        if stop:
+            router.execute(stop)
             acted = True
     for name, pressed in (data.get("buttons") or {}).items():
-        mapped_name = _BUTTON_ALIASES.get(name, name)
+        mapped_name = _BUTTON_ALIASES.get(name) or _NUMERIC_BUTTON_ALIASES.get(name) or name
         action = button_to_action(mapping, mapped_name, bool(pressed))
         if not action:
             # Also try the raw name in case the map uses contract ids directly

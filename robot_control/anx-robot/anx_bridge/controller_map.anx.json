@@ -1,0 +1,15 @@
+{
+  "deadzone": 0.15,
+  "axes": {
+    "ABS_X": { "negative": "left", "positive": "right" },
+    "ABS_Y": { "negative": "forward", "positive": "backward", "speed": true },
+    "ABS_RX": { "negative": "lookleft", "positive": "lookright" },
+    "ABS_RY": { "negative": "up", "positive": "down" }
+  },
+  "buttons": {
+    "BTN_SOUTH": "armDown",
+    "BTN_NORTH": "armUp",
+    "BTN_TL": "loose",
+    "BTN_TR": "grab"
+  }
+}

@@ -11,6 +11,7 @@ import importlib.util
 import logging
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -125,6 +126,28 @@ def _install_camera_frames_guard() -> None:
         yield from real_frames()
 
     cov.Camera.frames = frames
+
+
+def _install_lazy_camera() -> None:
+    """Open the CSI camera only while /video_feed has clients.
+
+    The vendor BaseCamera starts its frame thread in __init__ and its idle-stop
+    is commented out, so the sidecar would hold Picamera2 forever and block
+    anx-assets-node's native capture. Start on the first get_frame(), stop after
+    ANX_CAMERA_IDLE_S (default 10) seconds without a client.
+    """
+    try:
+        import base_camera as bc
+    except Exception as exc:
+        _log.warning("base_camera unavailable for lazy camera (%s)", exc)
+        return
+    try:
+        idle_s = float(os.environ.get("ANX_CAMERA_IDLE_S", "10") or 10)
+    except ValueError:
+        idle_s = 10.0
+    from anx_bridge.camera_lazy import install_lazy_camera
+
+    install_lazy_camera(bc, idle_s=idle_s, log=_log.info)
 
 
 def _load_vendor_app():
@@ -1000,6 +1023,8 @@ def main() -> None:
         install_vendor_move_init_patch()
     except Exception as exc:
         _log.warning("servo shutdown/init hooks not installed: %s", exc)
+    # Lazy camera: do not hold Picamera2 unless /video_feed has a client.
+    _install_lazy_camera()
     # Patch Camera.frames before app.py does `camera = Camera()` (starts the thread).
     _install_camera_frames_guard()
     _load_vendor_app()

@@ -973,3 +973,60 @@ def test_blueprint_action_aliases():
     assert r.last_action == "loose"
     assert r.execute("stop")
     assert ("DS", None) in r.calls
+
+
+# --- Lazy camera (sidecar must not hold Picamera2 forever) --------------------
+
+
+def test_lazy_camera_starts_on_demand_and_stops_when_idle():
+    import threading as _threading
+    import types
+
+    from anx_bridge.camera_lazy import install_lazy_camera
+
+    class Event:
+        def __init__(self):
+            self._ev = _threading.Event()
+
+        def set(self):
+            self._ev.set()
+
+        def wait(self):
+            return self._ev.wait(timeout=1.0)
+
+        def clear(self):
+            self._ev.clear()
+
+    class BaseCamera:
+        thread = None
+        frame = None
+        last_access = 0.0
+        event = Event()
+
+        def __init__(self):
+            raise AssertionError("vendor __init__ must not start the thread")
+
+        def get_frame(self):
+            BaseCamera.last_access = time.time()
+            BaseCamera.event.wait()
+            BaseCamera.event.clear()
+            return BaseCamera.frame
+
+        @staticmethod
+        def frames():
+            yield b"frame-1"
+
+    mod = types.SimpleNamespace(BaseCamera=BaseCamera)
+    install_lazy_camera(mod, idle_s=0.05)
+
+    cam = BaseCamera()
+    assert BaseCamera.thread is None, "constructing must not start the camera thread"
+
+    frame = cam.get_frame()
+    assert frame == b"frame-1"
+    assert BaseCamera.thread is not None
+
+    deadline = time.time() + 2.0
+    while time.time() < deadline and BaseCamera.thread is not None:
+        time.sleep(0.01)
+    assert BaseCamera.thread is None, "camera thread must stop after the idle window"

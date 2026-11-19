@@ -51,18 +51,34 @@ class PahoSession:
         if hasattr(client, "reconnect_delay_set"):
             client.reconnect_delay_set(min_delay=1, max_delay=30)
         client.on_message = self._handle
+        # Subscribe on every (re)connect: paho drops a subscribe() issued before
+        # the connection exists, so subscribing in start() alone left the robot
+        # connected but deaf to `{prefix}/cmd`.
+        client.on_connect = self._on_connect
+
+    def _on_connect(self, client, _userdata, _flags, rc) -> None:
+        if rc != 0:
+            logger.warning("MQTT connect failed rc=%s", rc)
+            return
+        for topic in (
+            f"{self.config.topic_prefix}/cmd",
+            f"{self.config.topic_prefix}/controller/+",
+            f"{self.config.topic_prefix}/node_heartbeat",
+        ):
+            client.subscribe(topic)
+        logger.info(
+            "MQTT connected %s:%s tls=%s prefix=%s",
+            self.config.mqtt_host,
+            self.config.mqtt_port,
+            self.config.mqtt_tls,
+            self.config.topic_prefix,
+        )
 
     def _handle(self, _client, _userdata, message) -> None:
         payload = message.payload.decode("utf-8", errors="replace") if message.payload else ""
         self._on_message(message.topic, payload)
 
     def start(self) -> None:
-        for topic in (
-            f"{self.config.topic_prefix}/cmd",
-            f"{self.config.topic_prefix}/controller/+",
-            f"{self.config.topic_prefix}/node_heartbeat",
-        ):
-            self.client.subscribe(topic)
         logger.info(
             "MQTT connecting %s:%s tls=%s",
             self.config.mqtt_host,

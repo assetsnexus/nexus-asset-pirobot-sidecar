@@ -455,6 +455,8 @@ def test_paho_session_sets_tls(tmp_path):
     assert fake.insecure is False
     assert fake.connected == ("10.1.0.8", 8883)
     assert fake.started
+    # Subscriptions are issued on connect (paho drops a pre-connect subscribe).
+    fake.on_connect(fake, None, None, 0)
     assert any(topic.endswith("/cmd") for topic in fake.subs)
 
 

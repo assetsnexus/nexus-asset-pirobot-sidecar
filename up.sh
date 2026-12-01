@@ -70,9 +70,13 @@ set_key ANX_TOPIC_PREFIX rasptank
 set_key ANX_ARM_REST_DEG 0
 
 # Self-signed TLS for https://:5000 and wss://:8888 (stock UI requires wss on HTTPS pages).
-# Always refresh so SAN includes current LAN/VPN addresses (browsers + curl -sk).
+# Keep the existing cert across deploys (a new cert on every start makes the
+# browser reject it again). Regenerate only when it is missing, expired, or no
+# longer covers the current host/IPs; force with ROBOT_TLS_FORCE=1.
 TLS_DIR="${ROBOT_TLS_DIR:-$ROOT/data/certs}"
 mkdir -p "$TLS_DIR"
+CERT="$TLS_DIR/robot.crt"
+KEY="$TLS_DIR/robot.key"
 if ! command -v openssl >/dev/null 2>&1; then
   echo "ERROR: openssl is required to generate the robot UI TLS certificate" >&2
   exit 1
@@ -84,13 +88,41 @@ while read -r ip; do
   [[ -n "$ip" ]] || continue
   SAN="${SAN},IP:${ip}"
 done < <(hostname -I 2>/dev/null | tr ' ' '\n' | head -8)
-echo "Generating self-signed TLS cert (${TLS_DIR}/robot.crt) SAN=${SAN}"
-openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 825 \
-  -keyout "$TLS_DIR/robot.key" \
-  -out "$TLS_DIR/robot.crt" \
-  -subj "/CN=${HOSTNAME_SHORT}/O=ANX Robot Sidecar" \
-  -addext "subjectAltName=${SAN}"
-chmod 640 "$TLS_DIR/robot.key" "$TLS_DIR/robot.crt" || true
+
+NEED_CERT=1
+if [[ -f "$CERT" && -f "$KEY" && "${ROBOT_TLS_FORCE:-0}" != "1" ]]; then
+  # Keep the cert when it is still valid and covers every current host/IP.
+  # (openssl -checkhost/-checkip exit 0 even on a miss here, so parse the text.)
+  if openssl x509 -in "$CERT" -noout -checkend 86400 >/dev/null 2>&1; then
+    NEED_CERT=0
+    for entry in $(echo "$SAN" | tr ',' '\n'); do
+      case "$entry" in
+        DNS:*)
+          name="${entry#DNS:}"
+          openssl x509 -in "$CERT" -noout -checkhost "$name" 2>/dev/null | grep -q "does match" && continue
+          ;;
+        IP:*)
+          name="${entry#IP:}"
+          openssl x509 -in "$CERT" -noout -checkip "$name" 2>/dev/null | grep -q "does match" && continue
+          ;;
+      esac
+      NEED_CERT=1
+      break
+    done
+  fi
+fi
+
+if [[ "$NEED_CERT" -eq 1 ]]; then
+  echo "Generating self-signed TLS cert (${CERT}) SAN=${SAN}"
+  openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 825 \
+    -keyout "$KEY" \
+    -out "$CERT" \
+    -subj "/CN=${HOSTNAME_SHORT}/O=ANX Robot Sidecar" \
+    -addext "subjectAltName=${SAN}"
+  chmod 640 "$KEY" "$CERT" || true
+else
+  echo "Keeping existing TLS cert (${CERT}); set ROBOT_TLS_FORCE=1 to regenerate"
+fi
 set_key ANX_ROBOT_TLS true
 set_key ANX_ROBOT_TLS_CERT /certs/tls/robot.crt
 set_key ANX_ROBOT_TLS_KEY /certs/tls/robot.key

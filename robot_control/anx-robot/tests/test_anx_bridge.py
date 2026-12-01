@@ -588,7 +588,9 @@ def test_servos_idle_until_armed(monkeypatch):
 
 def test_set_control_socket_clients_arms_and_releases(monkeypatch):
     import anx_bridge.bridge as bridge
+    import anx_bridge.control_state as cs
     import anx_bridge.servos as servos
+    from anx_bridge.servo_stall import get_stall_guard
 
     class _Ch:
         def __init__(self):
@@ -608,6 +610,9 @@ def test_set_control_socket_clients_arms_and_releases(monkeypatch):
 
     servos._armed = False  # noqa: SLF001
     servos._primary_ctrl = None  # noqa: SLF001
+    servos._all_ctrls.clear()  # noqa: SLF001
+    cs._powered = False  # noqa: SLF001
+    get_stall_guard().reset()
     fake = _Fake()
     servos.register_servo_ctrl(fake)
     servos.release_servos(fake)
@@ -615,12 +620,12 @@ def test_set_control_socket_clients_arms_and_releases(monkeypatch):
     # Bridge may have no status lights in unit context.
     bridge._status_lights = None  # noqa: SLF001
     bridge.set_control_socket_clients(1)
-    # Connect must NOT park / arm — limp until a real command.
-    assert servos.servos_armed() is False
-    assert fake.parked == []
-
-    servos.ensure_servos_armed(fake, park_arm=False)
+    # Connect = remote-control session start → arm + drive to OEM init pose.
     assert servos.servos_armed() is True
+    assert cs.is_control_powered() is True
+    assert fake.parked, "connect must drive servos to the OEM init pose"
+    assert all(deg == 90 for _, deg in fake.parked)
+
     stops = []
 
     class _Router:
@@ -630,6 +635,7 @@ def test_set_control_socket_clients_arms_and_releases(monkeypatch):
     bridge._router = _Router()  # noqa: SLF001
     bridge.set_control_socket_clients(0)
     assert servos.servos_armed() is False
+    assert cs.is_control_powered() is False
     assert stops == ["stop"]
     assert all(ch.duty_cycle == 0 for ch in fake.pwm_servo.channels)
     bridge._router = None  # noqa: SLF001
@@ -1167,3 +1173,117 @@ def test_cached_servo_is_per_ctrl(monkeypatch):
     assert a1 is not b1, "different ctrls must not share a Servo"
     assert a1.channel is a.pwm_servo.channels[0]
     assert b1.channel is b.pwm_servo.channels[0]
+
+
+class _ControlFakeCtrl:
+    def __init__(self):
+        self.pwm_servo = type("P", (), {"channels": [_ControlCh() for _ in range(8)]})()
+        self.initPos = [90] * 8
+        self.nowPos = [90] * 8
+        self.lastPos = [90] * 8
+        self.goalPos = [90] * 8
+        self.bufferPos = [90.0] * 8
+        self.writes = []
+        self.paused = 0
+
+    def setPWM(self, channel, deg):
+        self.nowPos[channel] = int(deg)
+        self.writes.append((int(channel), int(deg)))
+        self.pwm_servo.channels[channel].duty_cycle = 2000
+
+    def stopWiggle(self):
+        self.paused += 1
+
+    def pause(self):
+        self.paused += 1
+
+
+class _ControlCh:
+    def __init__(self):
+        self.duty_cycle = 0
+
+
+def _reset_control(monkeypatch):
+    import anx_bridge.control_state as cs
+    import anx_bridge.servo_positions as sp
+    import anx_bridge.servos as servos
+    from anx_bridge.servo_stall import get_stall_guard
+
+    servos._armed = False  # noqa: SLF001
+    servos._primary_ctrl = None  # noqa: SLF001
+    servos._all_ctrls.clear()  # noqa: SLF001
+    sp._ctrl = None
+    sp._goals_ui.clear()
+    sp._actual_ui.clear()
+    sp._apply_wired = False
+    cs._powered = False  # noqa: SLF001
+    get_stall_guard().reset()
+    monkeypatch.setenv("ANX_SERVO_SLEW", "false")
+    return cs, sp, servos
+
+
+def test_arm_control_drives_to_init_and_streams(monkeypatch):
+    """Arming a control session drives servos to the OEM init pose."""
+    cs, sp, servos = _reset_control(monkeypatch)
+    fake = _ControlFakeCtrl()
+    sp.bind_servo_ctrl(fake)
+
+    assert cs.is_control_powered() is False
+    assert cs.arm_control(ctrl=fake) is True
+    assert cs.is_control_powered() is True
+    assert servos.servos_armed() is True
+    # Every channel was driven to the OEM init pose (90°).
+    assert fake.writes, "arm must drive servos to init"
+    assert all(deg == 90 for _, deg in fake.writes)
+
+    # Live slider values still stream after arming.
+    fake.writes.clear()
+    assert sp.set_servo_angle(0, 40, ctrl=fake, immediate=True) == 40
+    assert fake.writes[-1] == (0, 40)
+
+
+def test_arm_control_refuses_when_stall_latched(monkeypatch):
+    cs, sp, servos = _reset_control(monkeypatch)
+    from anx_bridge.servo_stall import get_stall_guard
+
+    fake = _ControlFakeCtrl()
+    sp.bind_servo_ctrl(fake)
+    guard = get_stall_guard()
+    # Force a latch by observing a sustained surge while armed.
+    guard.threshold_a = 1.0
+    guard.hold_s = 0.0
+    guard.cooldown_s = 0.0
+    assert guard.observe(5.0, True) is True
+
+    assert cs.arm_control(ctrl=fake) is False
+    assert cs.is_control_powered() is False
+    assert fake.writes == [], "a latched stall must block arming"
+
+
+def test_release_control_limps(monkeypatch):
+    cs, sp, servos = _reset_control(monkeypatch)
+    fake = _ControlFakeCtrl()
+    sp.bind_servo_ctrl(fake)
+    cs.arm_control(ctrl=fake)
+    assert cs.is_control_powered() is True
+
+    cs.release_control(ctrl=fake)
+    assert cs.is_control_powered() is False
+    assert servos.servos_armed() is False
+    assert all(ch.duty_cycle == 0 for ch in fake.pwm_servo.channels)
+
+
+def test_note_ui_control_arms_on_first_command(monkeypatch):
+    """The first command of a Nexus control session arms + inits the servos."""
+    import anx_bridge.bridge as bridge
+    import anx_bridge.control_state as cs
+
+    cs, sp, servos = _reset_control(monkeypatch)
+    fake = _ControlFakeCtrl()
+    sp.bind_servo_ctrl(fake)
+    bridge._status_lights = None  # noqa: SLF001
+
+    assert cs.is_control_powered() is False
+    bridge.note_ui_control(arm_servos=True)
+    assert cs.is_control_powered() is True
+    assert fake.writes and all(deg == 90 for _, deg in fake.writes)

@@ -77,10 +77,11 @@ Optional Edge AI on the same IPC host uses the ipc example only (`./prepare.sh -
 | `ANX_CONTROL_SOURCE` | `auto` \| `usb` \| `mqtt` |
 | `ANX_TOPIC_PREFIX` | Default `rasptank` (blueprint topic prefix) |
 | `ANX_DEADMAN_MS` | Quiet-MQTT failsafe (default 500); gated during timed motion; suppressed while node heartbeats are fresh |
-| `ANX_ARM_REST_DEG` | Shoulder rest angle (default `0` = 90° opposite stock mid). Stock `90` stalls forward. Vendor `moveInit` uses this then releases PWM; boot init re-drives rest after a reconnect grace window, then goes limp. |
-| `ANX_BOOT_INIT` | `true` (default): after start, wait → blink → move to rest → limp |
+| `ANX_ARM_REST_DEG` | Shoulder rest angle (default `90` = Adeept stock mid). The overlay does **not** offset the vendor range/init. |
+| `ANX_BOOT_INIT` | `false` (default): boot choreography is **opt-in**. Adeept's import-time `moveInit` is skipped (no boot drive) so servos stay limp until a control session arms them. Set `true` to run wait → blink → move to rest → limp. |
 | `ANX_BOOT_INIT_DELAY_S` | Seconds to wait before boot move (default `3`) so a reconnecting UI can claim the socket and cancel init |
 | `ANX_BOOT_INIT_SETTLE_S` | Seconds to hold rest pose before limp (default `1.2`) |
+| `ANX_CONTROL_INIT_POSE` | `true` (default): when a control session arms, drive servos to the OEM init pose before streaming live values. `false` = arm in place. |
 | `ANX_SERVO_SLEW` | `true` (default): rate-limit servo goals (sliders + hold buttons). `false` = snap. |
 | `ANX_SERVO_MAX_DEG_S` / `ANX_SERVO_MAX_DEG_S2` | Max angular rate / accel (default `90` °/s, `360` °/s²). Accel `0` = instant velocity toward goal. |
 | `ANX_BATT_V_EMPTY` / `ANX_BATT_V_FULL` | Pack voltage span for SoC % (default `6.0` / `8.4`, 2S). Hard Ware chip + 7s sparkline. |
@@ -91,6 +92,16 @@ Optional Edge AI on the same IPC host uses the ipc example only (`./prepare.sh -
 | `ANX_OBSTACLE_STOP_MM` | Local ultrasonic stop threshold during timed motion (default 100) |
 | `ANX_WHEEL_DIAMETER_M` / `ANX_TRACK_WIDTH_M` / `ANX_SPEED_AT_FULL_PWM_MPS` | Open-loop odometry defaults `0.045` / `0.12` / `0.35` |
 | `IPC_DOCKER_NETWORK` | Unused with host networking (kept for older checkouts) |
+
+### Physical control state (arm / release)
+
+Servos are **limp at process boot** (no import-time drive). A **control session** arms them:
+
+- **Python UI** — every streaming/live session on the control WebSocket is a remote-control session. On connect the sidecar arms the servos and drives them to the OEM init pose, then streams live slider values; on disconnect it releases (limp) and stops drive.
+- **Nexus** — a remote-control session reaches the sidecar as MQTT actions; the first real (non-stop) action arms the same way. `control_powered` in telemetry reflects this state (true = physical control, false = live-only metrics/camera).
+- **Safety** — a latched servo-stall error releases the servos and blocks re-arming until reset.
+
+Endpoints: `GET /anx/control` → `{powered, error}`; `POST /anx/control {armed: true|false}` to arm/release. The **Actions** panel in the UI exposes the same toggle plus the latched error and a Reset.
 
 The sidecar uses Docker **`network_mode: host`** so `https://<pi-lan-ip>:5000` works over LAN/VPN. Docker’s published-port proxy accepts TCP to the LAN IP but often never answers the TLS ClientHello (hang until timeout). Self-signed cert: always `curl -sk https://…`.
 

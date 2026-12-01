@@ -118,6 +118,11 @@ def all_servo_ctrls() -> List[Any]:
     return [c for c in _all_ctrls if c is not None]
 
 
+def primary_servo_ctrl() -> Any:
+    """The most recently registered ServoCtrl (owns the PCA9685)."""
+    return _primary_ctrl
+
+
 def apply_shoulder_endstops(ctrl: Any = None) -> None:
     """No-op: keep the Adeept original 0–180° range and 90° init.
 

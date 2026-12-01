@@ -21,7 +21,8 @@ from .hardware import HardwareExecutor
 from .idle_police import StatusLightsController
 from .mqtt_bridge import MqttBridge
 from .mqtt_client import PahoSession
-from .servos import ensure_servos_armed, release_servos, servos_armed
+from .control_state import arm_control, is_control_powered, release_control
+from .servos import ensure_servos_armed, servos_armed
 from .servo_stall import get_stall_guard
 from .telemetry import build_telemetry
 
@@ -56,12 +57,17 @@ def control_socket_connected() -> bool:
 
 
 def note_ui_control(*, arm_servos: bool = True) -> None:
-    """Stock Adeept UI drove a command — optionally enable PWM + clear idle lights.
+    """Stock Adeept UI drove a command — enable physical control.
 
-    Never auto-parks the shoulder: holding an endstop pose overheats the servo.
+    The first command of a control session arms the servos and drives them to
+    the OEM init pose (OEM behaviour); later commands just stream live values.
+    Never auto-parks the shoulder on its own.
     """
     if arm_servos:
-        ensure_servos_armed(park_arm=False)
+        if not is_control_powered():
+            arm_control()
+        else:
+            ensure_servos_armed(park_arm=False)
     if _status_lights is not None:
         _status_lights.note_control()
 
@@ -69,7 +75,8 @@ def note_ui_control(*, arm_servos: bool = True) -> None:
 def set_control_socket_clients(count: int) -> None:
     """UI control WebSocket client count.
 
-    Connected → blue status; cancel boot-init park/limp so reconnect wins.
+    Connected → blue status; arm servos and drive them to the OEM init pose
+    (every streaming/live session in the Python UI is a remote-control session).
     Disconnected → release PWM (limp), stop drive (same ``all_stop`` as the
     deadman), and red status. Limp servos alone leave the tank rolling.
     """
@@ -83,10 +90,17 @@ def set_control_socket_clients(count: int) -> None:
             cancel_boot_init()
         except Exception:
             logger.debug("cancel_boot_init on connect failed", exc_info=True)
+        try:
+            arm_control()
+        except Exception:
+            logger.warning("arm on control connect failed", exc_info=True)
     if _status_lights is not None:
         _status_lights.set_ws_connected(connected)
     if not connected:
-        release_servos()
+        try:
+            release_control()
+        except Exception:
+            logger.warning("release on control disconnect failed", exc_info=True)
         if _router is not None:
             try:
                 _router.all_stop()
@@ -278,7 +292,7 @@ def start_bridge(
                 # and latch an error instead of cooking the servo.
                 try:
                     if get_stall_guard().observe(body.get("battery_current_a"), servos_armed()):
-                        release_servos()
+                        release_control()
                         try:
                             router.all_stop()
                         except Exception:

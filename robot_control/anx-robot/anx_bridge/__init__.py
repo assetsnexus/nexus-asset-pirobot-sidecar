@@ -14,6 +14,12 @@ from .bridge import (
     start_bridge,
     stop_bridge,
 )
+from .control_state import (
+    arm_control,
+    control_state_payload,
+    is_control_powered,
+    release_control,
+)
 
 __all__ = [
     "__version__",
@@ -25,4 +31,8 @@ __all__ = [
     "control_socket_connected",
     "release_line_sensors_for_vendor",
     "adopt_vendor_line_sensors",
+    "arm_control",
+    "release_control",
+    "is_control_powered",
+    "control_state_payload",
 ]

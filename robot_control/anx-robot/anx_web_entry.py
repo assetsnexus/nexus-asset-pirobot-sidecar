@@ -485,12 +485,41 @@ def _install_servo_api(flask_app) -> None:
     def anx_servos_release():
         """Drop servo torque (release) after calibration or when idle."""
         try:
-            from anx_bridge.servos import release_servos
+            from anx_bridge.control_state import release_control
 
-            release_servos()
+            release_control()
             return jsonify({"ok": True, "servos": describe_servos()}), 200
         except Exception as exc:
             _log.exception("anx/servos/release failed")
+            return jsonify({"ok": False, "error": str(exc)}), 500
+
+    @flask_app.route("/anx/control", methods=["GET"])
+    def anx_control_get():
+        """Physical control state (armed vs limp) + latched safety error."""
+        from anx_bridge.control_state import control_state_payload
+
+        return jsonify({"ok": True, **control_state_payload()}), 200
+
+    @flask_app.route("/anx/control", methods=["POST"])
+    def anx_control_post():
+        """Arm (drive to OEM init + stream) or release (limp) physical control."""
+        from anx_bridge.control_state import arm_control, control_state_payload, release_control
+
+        body = request.get_json(silent=True) or {}
+        armed = bool(body.get("armed", True))
+        try:
+            if armed:
+                ok = arm_control()
+                if not ok:
+                    return (
+                        jsonify({"ok": False, **control_state_payload()}),
+                        409,
+                    )
+            else:
+                release_control()
+            return jsonify({"ok": True, **control_state_payload()}), 200
+        except Exception as exc:
+            _log.exception("anx/control set failed")
             return jsonify({"ok": False, "error": str(exc)}), 500
 
     @flask_app.route("/anx/power", methods=["GET"])

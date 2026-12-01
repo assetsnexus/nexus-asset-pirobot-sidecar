@@ -424,6 +424,29 @@ class HardwareExecutor:
         self._last_odom_t = now
 
     def __call__(self, action: str, value: Any = None, steps: Any = None) -> None:
+        # A Nexus remote-control session reaches the sidecar as MQTT actions.
+        # The first real (non-stop) action arms physical control: drive the
+        # servos to the OEM init pose, then stream live values. Failsafe stops
+        # must not start a session.
+        if action not in (
+            "DS",
+            "TS",
+            "stop",
+            "allStop",
+            "armStop",
+            "handStop",
+            "LRstop",
+            "GLstop",
+            "UDstop",
+            "police",
+            "police_off",
+        ):
+            try:
+                from .bridge import note_ui_control
+
+                note_ui_control(arm_servos=True)
+            except Exception:
+                logger.debug("note_ui_control on action failed", exc_info=True)
         # Dry-run / live: update typed metric slots from action bindings.
         # Hardware servo positions override range slots in _servo_telemetry.
         self._metrics.apply_action(action)
@@ -800,12 +823,13 @@ def build_sample_fn(executor: Optional[HardwareExecutor] = None):
         except Exception:
             pass
 
-        # Physical control powered: true while a UI control socket is connected
-        # (remote control), false for live-only metrics/camera.
+        # Physical control powered: true while a remote-control session is
+        # armed (Python UI control socket or a Nexus control session), false
+        # for live-only metrics/camera.
         try:
-            from .bridge import control_socket_connected
+            from .control_state import is_control_powered
 
-            state["control_powered"] = control_socket_connected()
+            state["control_powered"] = is_control_powered()
         except Exception:
             pass
 

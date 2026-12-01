@@ -1,7 +1,7 @@
 /* anx-actions — "Actions" panel with a servo calibration-position button. */
 (function () {
   var MARKER = "anx-actions";
-  var state = { busy: false };
+  var state = { busy: false, powered: false, error: null };
 
   function css() {
     if (document.getElementById(MARKER + "-css")) return;
@@ -28,7 +28,12 @@
       "#" + MARKER + " .act small{display:block;font-weight:400;opacity:.7;margin-top:2px}" +
       "#" + MARKER + " .status{font-size:11px;margin-top:6px;min-height:1em;opacity:.85}" +
       "#" + MARKER + " .status.err{color:#e74c3c}" +
-      "#" + MARKER + " .status.ok{color:#7dcea0}";
+      "#" + MARKER + " .status.ok{color:#7dcea0}" +
+      "#" + MARKER + " .act.arm{border-color:#2e7d5b;background:#16301f}" +
+      "#" + MARKER + " .act.arm.on{border-color:#7dcea0;background:#1d3a28}" +
+      "#" + MARKER + " .state{font-size:11px;margin:2px 0 8px;opacity:.85}" +
+      "#" + MARKER + " .state b{color:#7dcea0}" +
+      "#" + MARKER + " .state.off b{color:#e0a030}";
     document.head.appendChild(s);
   }
 
@@ -103,6 +108,7 @@
         var b = document.getElementById(MARKER);
         var button = b && b.querySelector(".act-calibrate");
         if (button) button.disabled = false;
+        refreshControl();
       });
   }
 
@@ -133,6 +139,80 @@
         var b = document.getElementById(MARKER);
         var button = b && b.querySelector(".act-release");
         if (button) button.disabled = false;
+        refreshControl();
+      });
+  }
+
+  function renderState() {
+    var box = document.getElementById(MARKER);
+    if (!box) return;
+    var el = box.querySelector(".state");
+    if (el) {
+      el.className = "state" + (state.powered ? "" : " off");
+      el.innerHTML =
+        "Physical control: <b>" + (state.powered ? "ARMED" : "released") + "</b>" +
+        (state.error ? " — error " + (state.error.code || "safety") : "");
+    }
+    var btn = box.querySelector(".act-arm");
+    if (btn) {
+      btn.classList.toggle("on", !!state.powered);
+      btn.innerHTML =
+        (state.powered ? "Release control" : "Arm control") +
+        "<small>" +
+        (state.powered
+          ? "Drop torque so the arm goes limp"
+          : "Drive servos to the OEM init pose and stream live") +
+        "</small>";
+    }
+  }
+
+  function refreshControl() {
+    return fetch("/anx/control", { cache: "no-store" })
+      .then(function (r) {
+        return r.json();
+      })
+      .then(function (body) {
+        state.powered = !!body.powered;
+        state.error = body.error || null;
+        renderState();
+      })
+      .catch(function () {});
+  }
+
+  function toggleControl() {
+    if (state.busy) return;
+    state.busy = true;
+    var box = document.getElementById(MARKER);
+    var btn = box && box.querySelector(".act-arm");
+    if (btn) btn.disabled = true;
+    var target = !state.powered;
+    setStatus(target ? "Arming control…" : "Releasing control…", "");
+    fetch("/anx/control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ armed: target }),
+      cache: "no-store",
+    })
+      .then(function (r) {
+        return r.json().then(function (body) {
+          if (!r.ok || body.ok === false) {
+            throw new Error((body.error && body.error.message) || body.error || "http " + r.status);
+          }
+          state.powered = !!body.powered;
+          state.error = body.error || null;
+          renderState();
+          setStatus(state.powered ? "Control armed" : "Control released (limp)", "ok");
+        });
+      })
+      .catch(function (err) {
+        setStatus("Control toggle failed: " + (err && err.message ? err.message : err), "err");
+        refreshControl();
+      })
+      .finally(function () {
+        state.busy = false;
+        var b = document.getElementById(MARKER);
+        var button = b && b.querySelector(".act-arm");
+        if (button) button.disabled = false;
       });
   }
 
@@ -151,12 +231,17 @@
     box.innerHTML =
       '<summary><span>Actions</span><span class="chev">▸</span></summary>' +
       '<div class="body">' +
+      '<div class="state">Physical control: <b>released</b></div>' +
+      '<button type="button" class="act act-arm">Arm control' +
+      "<small>Drive servos to the OEM init pose and stream live</small></button>" +
       '<button type="button" class="act act-calibrate">Calibration position' +
       "<small>OEM assembly pose (vendor initPos, as in the handbook)</small></button>" +
       '<button type="button" class="act act-release">Release servos' +
       "<small>Drop torque so the arm goes limp</small></button>" +
       '<div class="status"></div>' +
       "</div>";
+    var armBtn = box.querySelector(".act-arm");
+    if (armBtn) armBtn.addEventListener("click", toggleControl);
     var btn = box.querySelector(".act-calibrate");
     if (btn) btn.addEventListener("click", calibrate);
     var rel = box.querySelector(".act-release");
@@ -166,6 +251,7 @@
     } else if (anchor) {
       anchor.appendChild(box);
     }
+    refreshControl();
     return box;
   }
 

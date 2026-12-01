@@ -635,7 +635,7 @@ def test_set_control_socket_clients_arms_and_releases(monkeypatch):
     bridge._router = None  # noqa: SLF001
 
 
-def test_status_lights_red_disconnected_blue_connected():
+def test_status_lights_deep_blue_disconnected_blue_connected():
     from anx_bridge.idle_police import StatusLightsController
 
     class _Hw:
@@ -649,7 +649,7 @@ def test_status_lights_red_disconnected_blue_connected():
     hw = _Hw()
     lights = StatusLightsController(hw, idle_ms=1000, clock=lambda: clock["t"])
     lights.set_ws_connected(False)
-    assert hw.colors[-1] == "red"
+    assert hw.colors[-1] == "deep_blue"
     lights.set_ws_connected(True)
     assert hw.colors[-1] == "blue"
     lights.note_light_override()
@@ -660,7 +660,7 @@ def test_status_lights_red_disconnected_blue_connected():
     lights.set_ws_connected(False)
     lights.tick()
     assert lights.manual is False
-    assert hw.colors[-1] == "red"
+    assert hw.colors[-1] == "deep_blue"
 
 
 def test_idle_police_turns_on_after_quiet():
@@ -681,7 +681,7 @@ def test_idle_police_turns_on_after_quiet():
     hw = _Hw()
     idle = IdlePoliceIndicator(hw, idle_ms=1000, clock=lambda: clock["t"])
     idle.set_ws_connected(False)
-    assert "red" in hw.modes
+    assert "deep_blue" in hw.modes
 
 
 def test_battery_soc_from_voltage(monkeypatch):

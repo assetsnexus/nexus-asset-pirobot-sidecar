@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 
 MODE_RED = "red"
 MODE_BLUE = "blue"
+# Calm "not connected" colour (deep blue) instead of the alarming red blink.
+MODE_DEEP_BLUE = "deep_blue"
 
 
 class StatusLightsController:
@@ -100,7 +102,8 @@ class StatusLightsController:
         self._apply_auto(force=self._applied != desired)
 
     def _desired(self) -> str:
-        return MODE_BLUE if self._ws_connected else MODE_RED
+        # Connected = blue; not connected = deep blue (calm) rather than red.
+        return MODE_BLUE if self._ws_connected else MODE_DEEP_BLUE
 
     def _apply_auto(self, *, force: bool) -> None:
         desired = self._desired()

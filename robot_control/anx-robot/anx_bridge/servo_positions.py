@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from typing import Any, Dict, List, Optional
 
@@ -285,6 +286,71 @@ def set_many(positions: Dict[int, int], *, ctrl: Any = None) -> Dict[int, int]:
 
 def apply_rest_pose(*, ctrl: Any = None) -> Dict[int, int]:
     return set_many({lim.channel: lim.rest_deg for lim in all_limits()}, ctrl=ctrl)
+
+
+# OEM calibration pose: the vendor's stock mid (90°) for all five joints, which
+# is what ``ServoCtrl.moveInit()`` drives to align servo horns before assembly.
+_CALIB_DEFAULT = (90, 90, 90, 90, 90)
+
+
+def calibration_degrees() -> Dict[int, int]:
+    """OEM calibration position per channel (PWM degrees).
+
+    Defaults to 90° for every joint. Override with
+    ``ANX_SERVO_CALIB_DEG=90,90,90,90,90``. This is deliberately **not** the
+    overlay's safe ``rest_deg``: calibration is done before the arm is
+    assembled, when the shoulder can reach its stock mid without stalling.
+    """
+    raw = (os.environ.get("ANX_SERVO_CALIB_DEG") or "").strip()
+    out: Dict[int, int] = {}
+    if raw:
+        for i, part in enumerate(raw.split(",")):
+            try:
+                out[i] = max(0, min(180, int(part.strip())))
+            except ValueError:
+                continue
+    for ch, deg in enumerate(_CALIB_DEFAULT):
+        out.setdefault(ch, deg)
+    return out
+
+
+def calibrate_servos(*, ctrl: Any = None) -> Dict[int, int]:
+    """Drive every servo to the OEM calibration position and hold torque.
+
+    Bypasses the overlay's safe limits on purpose: this is for horn alignment
+    *before* assembly. Do not use with the arm assembled — the shoulder
+    calibration angle (90°) is past its mechanical stop.
+    """
+    calib = calibration_degrees()
+    _wire_slew_apply()
+    with _lock:
+        sc = ctrl if ctrl is not None else _ctrl
+        if sc is None:
+            raise RuntimeError("no servo controller bound")
+        bind_servo_ctrl(sc)
+        ensure_servos_armed(sc, park_arm=False)
+        stop_all_wiggle()
+        applied: Dict[int, int] = {}
+        for ch, pwm in calib.items():
+            try:
+                if hasattr(sc, "setPWM"):
+                    sc.setPWM(ch, pwm)
+                elif hasattr(sc, "set_angle"):
+                    sc.set_angle(ch, pwm)
+                else:
+                    raise RuntimeError("servo ctrl cannot set angle")
+            except Exception:
+                logger.exception("calibrate ch%s failed", ch)
+                continue
+            sync_channel_soft_state(ch, pwm)
+            lim = servo_limit(ch)
+            ui = lim.pwm_to_ui(pwm)
+            _goals_ui[ch] = ui
+            _actual_ui[ch] = ui
+            get_slew().sync_pos(ch, float(pwm))
+            applied[ch] = pwm
+        logger.info("servos moved to calibration position %s", applied)
+        return applied
 
 
 def parse_ws_servo_set(command: str) -> Optional[tuple[int, int]]:

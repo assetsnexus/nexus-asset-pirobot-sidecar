@@ -8,14 +8,17 @@ starts the MQTT bridge when ``ANX_BRIDGE_ENABLED`` is true (ipc Mosquitto).
 from __future__ import annotations
 
 import importlib.util
+import hashlib
+import hmac
 import logging
 import os
 import sys
 import threading
 import time
+from datetime import timedelta
 from pathlib import Path
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, redirect, request, send_from_directory, session
 
 from anx_tls import ssl_server_context, tls_enabled, tls_paths
 
@@ -47,6 +50,62 @@ _control_ws_state: dict = {
     "scheme": "ws",
     "error": None,
 }
+
+
+# ── UI auth ────────────────────────────────────────────────────────────────
+# The vendor UI (f5fe667) has no login gate and its control WebSocket sends a
+# hardcoded ``admin:123456``, so anyone on the intranet could drive the robot.
+# Gate the Flask UI behind a session login and authenticate the WebSocket with
+# the same session cookie (or the password, for CLI clients).
+
+_LOGIN_HTML = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ANX robot login</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:#11151c;color:#e8e8e8;font:15px/1.45 system-ui,sans-serif}
+form{width:min(22rem,92vw);background:#1b212b;border:1px solid #2c3542;border-radius:12px;
+padding:1.5rem;box-shadow:0 12px 40px rgba(0,0,0,.45)}
+h1{margin:0 0 .25rem;font-size:1.15rem}
+p.sub{margin:0 0 1.1rem;color:#9aa7b4;font-size:.85rem}
+label{display:block;margin:.7rem 0 .25rem;font-size:.8rem;color:#9aa7b4}
+input{width:100%;box-sizing:border-box;padding:.6rem .7rem;border-radius:8px;
+border:1px solid #33404f;background:#0f141b;color:#e8e8e8;font:inherit}
+button{margin-top:1.1rem;width:100%;padding:.65rem;border:0;border-radius:8px;
+background:#3d7dd8;color:#fff;font:inherit;font-weight:600;cursor:pointer}
+button:hover{background:#4a8ae6}
+.err{margin-top:.8rem;color:#ff8a80;font-size:.82rem;min-height:1em}
+</style></head><body>
+<form method="post" action="/login">
+<h1>ANX robot control</h1>
+<p class="sub">Sign in to drive the RaspTank.</p>
+<label for="u">Username</label>
+<input id="u" name="username" value="admin" autocomplete="username" required>
+<label for="p">Password</label>
+<input id="p" name="password" type="password" autocomplete="current-password" required autofocus>
+<button type="submit">Sign in</button>
+<div class="err">{{ERROR}}</div>
+</form></body></html>"""
+
+
+def _control_password() -> str:
+    return (os.environ.get("ROBOT_CONTROL_PASSWORD") or "").strip()
+
+
+def _flask_secret() -> str:
+    explicit = (os.environ.get("FLASK_SECRET_KEY") or "").strip()
+    if explicit:
+        return explicit
+    return hashlib.sha256(("anx-robot-ui:" + _control_password()).encode("utf-8")).hexdigest()
+
+
+def _is_api_request() -> bool:
+    path = request.path or ""
+    if path.startswith("/anx/") or path == "/video_feed":
+        return True
+    return request.accept_mimetypes.best == "application/json"
 
 
 def _placeholder_jpeg() -> bytes:
@@ -211,23 +270,116 @@ def _install_static_fallback() -> None:
     _log.info("static Adeept UI mounted from %s (camera/vendor import unavailable)", dist)
 
 
-def _install_health() -> None:
-    """Attach /health after the vendor app is chosen. Public f5fe667 has no login gate."""
-    original = list(app.before_request_funcs.get(None, []))
-    app.before_request_funcs[None] = []
+def _session_cookie_ok(cookie_header: str, serializer) -> bool:
+    """True when the Flask session cookie carries ``anx_auth``."""
+    if serializer is None or not cookie_header:
+        return False
+    for part in cookie_header.split(";"):
+        name, _, value = part.strip().partition("=")
+        if name != "session" or not value:
+            continue
+        try:
+            data = serializer.loads(value)
+        except Exception:
+            return False
+        return bool(data.get("anx_auth"))
+    return False
 
-    @app.before_request
+
+def _ws_handshake_ok(path, request_headers, serializer, expected_password: str) -> bool:
+    """Authenticate a control-WS handshake.
+
+    Browsers carry the Flask session cookie; CLI clients may send
+    ``Authorization: Bearer <password>`` or ``?password=<password>``.
+    """
+    try:
+        cookie = request_headers.get("Cookie") or ""
+    except Exception:
+        cookie = ""
+    if _session_cookie_ok(cookie, serializer):
+        return True
+    if not expected_password:
+        return False
+    try:
+        auth = request_headers.get("Authorization") or ""
+    except Exception:
+        auth = ""
+    if auth.lower().startswith("bearer ") and hmac.compare_digest(
+        auth[7:].strip(), expected_password
+    ):
+        return True
+    from urllib.parse import parse_qs, urlsplit
+
+    query = parse_qs(urlsplit(path or "").query)
+    pw = (query.get("password") or [""])[0]
+    return bool(pw) and hmac.compare_digest(pw, expected_password)
+
+
+def _install_health(flask_app=None) -> None:
+    """Attach the auth gate, login/logout and /health after the vendor app is chosen.
+
+    Public f5fe667 has no login gate, so the overlay adds one: every path except
+    ``/health``, ``/login`` and ``/logout`` requires a signed session cookie.
+    """
+    flask_app = flask_app if flask_app is not None else app
+    original = list(flask_app.before_request_funcs.get(None, []))
+    flask_app.before_request_funcs[None] = []
+
+    flask_app.secret_key = _flask_secret()
+    flask_app.config.update(
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=bool(tls_enabled()),
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
+    )
+
+    @flask_app.route("/login", methods=["GET", "POST"])
+    def login():
+        if request.method == "POST":
+            user = (request.form.get("username") or "").strip()
+            pw = request.form.get("password") or ""
+            expected = _control_password()
+            if not expected:
+                return (
+                    _LOGIN_HTML.replace(
+                        "{{ERROR}}", "ROBOT_CONTROL_PASSWORD is not set on the sidecar."
+                    ),
+                    503,
+                )
+            if user == "admin" and hmac.compare_digest(pw, expected):
+                session.clear()
+                session["anx_auth"] = True
+                session.permanent = True
+                nxt = request.args.get("next") or "/"
+                if not nxt.startswith("/") or nxt.startswith("//"):
+                    nxt = "/"
+                return redirect(nxt)
+            return _LOGIN_HTML.replace("{{ERROR}}", "Wrong username or password."), 401
+        return _LOGIN_HTML.replace("{{ERROR}}", ""), 200
+
+    @flask_app.route("/logout", methods=["GET", "POST"])
+    def logout():
+        session.clear()
+        return redirect("/login")
+
+    @flask_app.before_request
     def _anx_auth_gate():
         path = request.path or ""
-        if path == "/health" or request.endpoint == "health" or path.startswith("/anx/"):
+        if path in ("/health", "/login", "/logout"):
             return None
+        if not session.get("anx_auth"):
+            if _is_api_request():
+                return jsonify({"ok": False, "error": "auth required", "login": "/login"}), 401
+            from urllib.parse import quote
+
+            return redirect("/login?next=" + quote(path))
         for handler in original:
             result = handler()
             if result is not None:
                 return result
         return None
 
-    @app.route("/health")
+    @flask_app.route("/health")
     def health():
         tls_on = tls_enabled() and ssl_server_context() is not None
         try:
@@ -244,7 +396,7 @@ def _install_health() -> None:
             }
         ), 200
 
-    _install_servo_api(app)
+    _install_servo_api(flask_app)
 
 
 def _install_servo_api(flask_app) -> None:
@@ -285,6 +437,24 @@ def _install_servo_api(flask_app) -> None:
             _log.exception("anx/servos set failed")
             return jsonify({"ok": False, "error": str(exc)}), 500
 
+    @flask_app.route("/anx/servos/calibrate", methods=["POST"])
+    def anx_servos_calibrate():
+        """Move every servo to the OEM calibration position (before assembly)."""
+        try:
+            from anx_bridge import note_ui_control
+
+            note_ui_control(arm_servos=True)
+        except Exception:
+            pass
+        try:
+            from anx_bridge.servo_positions import calibrate_servos
+
+            applied = calibrate_servos()
+            return jsonify({"ok": True, "positions": applied, "servos": describe_servos()}), 200
+        except Exception as exc:
+            _log.exception("anx/servos/calibrate failed")
+            return jsonify({"ok": False, "error": str(exc)}), 500
+
     @flask_app.route("/anx/power", methods=["GET"])
     def anx_power_get():
         return jsonify(power_payload()), 200
@@ -301,6 +471,10 @@ def _install_servo_api(flask_app) -> None:
     @flask_app.route("/anx/arm_sliders.js")
     def anx_arm_sliders_js():
         return _js("arm_sliders.js")
+
+    @flask_app.route("/anx/actions.js")
+    def anx_actions_js():
+        return _js("actions.js")
 
     @flask_app.route("/anx/power_badge.js")
     def anx_power_badge_js():
@@ -497,6 +671,7 @@ def _install_latency_hud() -> None:
             "setInterval(tick,1000);tick();"
             "})();</script>"
             '<script src="/anx/arm_sliders.js" defer></script>'
+            '<script src="/anx/actions.js" defer></script>'
             '<script src="/anx/power_badge.js" defer></script>'
         )
         if "</body>" in html:
@@ -508,6 +683,8 @@ def _install_latency_hud() -> None:
         body_extras = ""
         if "/anx/arm_sliders.js" not in html:
             body_extras += '<script src="/anx/arm_sliders.js" defer></script>'
+        if "/anx/actions.js" not in html:
+            body_extras += '<script src="/anx/actions.js" defer></script>'
         if "/anx/power_badge.js" not in html:
             body_extras += '<script src="/anx/power_badge.js" defer></script>'
         if body_extras:
@@ -779,6 +956,30 @@ def _start_adeept_control_websocket(flask_webapp) -> None:
         pass
 
     ws_mod.flask_app = flask_webapp
+
+    # Authenticate the control socket. The vendor check_permit hardcodes
+    # admin:123456; the handshake now requires the Flask session cookie (browser)
+    # or the configured password (CLI). check_permit only consumes the UI's
+    # hardcoded first message so recv_msg sees the control stream.
+    try:
+        from flask.sessions import SecureCookieSessionInterface
+
+        _session_serializer = SecureCookieSessionInterface().get_signing_serializer(app)
+    except Exception as exc:
+        _session_serializer = None
+        _log.warning("control WS session serializer unavailable: %s", exc)
+
+    async def _anx_check_permit(websocket):
+        try:
+            await websocket.recv()
+        except Exception:
+            return False
+        await websocket.send(
+            "congratulation, you have connect with server\r\nnow, you can do something else"
+        )
+        return True
+
+    ws_mod.check_permit = _anx_check_permit
     try:
         from anx_bridge.servos import (
             arm_rest_deg,
@@ -922,7 +1123,9 @@ def _start_adeept_control_websocket(flask_webapp) -> None:
             _set_clients(clients["n"] + 1)
             try:
                 # websockets>=10 dropped the path argument; vendor main_logic still has it.
-                await ws_mod.check_permit(websocket)
+                if not await ws_mod.check_permit(websocket):
+                    await websocket.close(code=1008, reason="auth required")
+                    return
                 await ws_mod.recv_msg(websocket)
             finally:
                 _set_clients(max(0, clients["n"] - 1))
@@ -951,14 +1154,26 @@ def _start_adeept_control_websocket(flask_webapp) -> None:
         ).encode("utf-8")
 
         async def process_request(path, request_headers):
-            """Legacy websockets process_request: non-WS GET → cert helper HTML."""
+            """Legacy websockets process_request: auth WS upgrades, cert page for GET."""
             try:
                 upgrade = (request_headers.get("Upgrade") or "").lower()
             except Exception:
                 upgrade = ""
-            if upgrade == "websocket":
-                return None
             from http import HTTPStatus
+
+            if upgrade == "websocket":
+                if _ws_handshake_ok(path, request_headers, _session_serializer, _control_password()):
+                    return None
+                body = b"auth required: sign in at the UI, or send Authorization: Bearer <password>"
+                return (
+                    HTTPStatus.UNAUTHORIZED,
+                    [
+                        ("Content-Type", "text/plain; charset=utf-8"),
+                        ("Content-Length", str(len(body))),
+                        ("Connection", "close"),
+                    ],
+                    body,
+                )
 
             return (
                 HTTPStatus.OK,
@@ -984,7 +1199,7 @@ def _start_adeept_control_websocket(flask_webapp) -> None:
                         _control_ws_state["error"] = None
                         _log.info(
                             "Adeept control WebSocket listening on %s://0.0.0.0:%s "
-                            "(UI login admin:123456; GET / serves cert-accept page)",
+                            "(session-cookie auth; GET / serves cert-accept page)",
                             scheme,
                             port,
                         )

@@ -1,0 +1,168 @@
+"""Tests for the sidecar UI auth gate, WS session check and servo calibration."""
+from __future__ import annotations
+
+import os
+import sys
+
+import pytest
+
+_OVERLAY = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, _OVERLAY)
+
+
+@pytest.fixture(scope="module")
+def web_entry():
+    """Import anx_web_entry, restoring the CWD it changes at import time."""
+    cwd = os.getcwd()
+    try:
+        import anx_web_entry as we
+    finally:
+        os.chdir(cwd)
+    return we
+
+
+def _fresh_app():
+    from flask import Flask
+
+    return Flask("anx-test")
+
+
+def test_auth_gate_blocks_ui_and_api(web_entry, monkeypatch):
+    monkeypatch.setenv("ROBOT_CONTROL_PASSWORD", "s3cret")
+    app = _fresh_app()
+    web_entry._install_health(flask_app=app)
+    client = app.test_client()
+
+    # Health stays open for the Docker healthcheck.
+    assert client.get("/health").status_code == 200
+
+    # UI is redirected to the login page.
+    r = client.get("/")
+    assert r.status_code == 302
+    assert "/login" in r.headers["Location"]
+
+    # API surfaces return 401 instead of redirecting.
+    r = client.get("/anx/servos")
+    assert r.status_code == 401
+    assert r.get_json()["error"] == "auth required"
+
+
+def test_login_unlocks_the_ui(web_entry, monkeypatch):
+    monkeypatch.setenv("ROBOT_CONTROL_PASSWORD", "s3cret")
+    app = _fresh_app()
+    web_entry._install_health(flask_app=app)
+    client = app.test_client()
+
+    assert client.post("/login", data={"username": "admin", "password": "nope"}).status_code == 401
+    assert client.get("/anx/servos").status_code == 401
+
+    r = client.post("/login", data={"username": "admin", "password": "s3cret"})
+    assert r.status_code == 302
+    assert client.get("/anx/servos").status_code == 200
+
+
+def test_login_fails_closed_without_password(web_entry, monkeypatch):
+    monkeypatch.delenv("ROBOT_CONTROL_PASSWORD", raising=False)
+    app = _fresh_app()
+    web_entry._install_health(flask_app=app)
+    client = app.test_client()
+    assert client.post("/login", data={"username": "admin", "password": ""}).status_code == 503
+
+
+def test_session_cookie_ok(web_entry, monkeypatch):
+    monkeypatch.setenv("ROBOT_CONTROL_PASSWORD", "s3cret")
+    from flask.sessions import SecureCookieSessionInterface
+
+    app = _fresh_app()
+    app.secret_key = web_entry._flask_secret()
+    ser = SecureCookieSessionInterface().get_signing_serializer(app)
+
+    good = ser.dumps({"anx_auth": True})
+    bad = ser.dumps({"anx_auth": False})
+    assert web_entry._session_cookie_ok("session=" + good, ser)
+    assert not web_entry._session_cookie_ok("session=" + bad, ser)
+    assert not web_entry._session_cookie_ok("", ser)
+    assert not web_entry._session_cookie_ok("session=garbage", ser)
+    assert not web_entry._session_cookie_ok("other=1", ser)
+
+
+def test_ws_handshake_ok(web_entry, monkeypatch):
+    monkeypatch.setenv("ROBOT_CONTROL_PASSWORD", "s3cret")
+    from flask.sessions import SecureCookieSessionInterface
+
+    app = _fresh_app()
+    app.secret_key = web_entry._flask_secret()
+    ser = SecureCookieSessionInterface().get_signing_serializer(app)
+    good = ser.dumps({"anx_auth": True})
+
+    # Browser: session cookie.
+    assert web_entry._ws_handshake_ok("/", {"Cookie": "session=" + good}, ser, "s3cret")
+    # CLI: bearer token or query parameter.
+    assert web_entry._ws_handshake_ok("/", {"Authorization": "Bearer s3cret"}, ser, "s3cret")
+    assert web_entry._ws_handshake_ok("/?password=s3cret", {}, ser, "s3cret")
+    # No / wrong credentials.
+    assert not web_entry._ws_handshake_ok("/", {}, ser, "s3cret")
+    assert not web_entry._ws_handshake_ok("/", {"Authorization": "Bearer nope"}, ser, "s3cret")
+    assert not web_entry._ws_handshake_ok("/", {"Cookie": "session=garbage"}, ser, "s3cret")
+    assert not web_entry._ws_handshake_ok("/?password=nope", {}, ser, "s3cret")
+
+
+def test_calibration_degrees_default_and_override(monkeypatch):
+    from anx_bridge import servo_positions as sp
+
+    monkeypatch.delenv("ANX_SERVO_CALIB_DEG", raising=False)
+    assert sp.calibration_degrees() == {0: 90, 1: 90, 2: 90, 3: 90, 4: 90}
+
+    monkeypatch.setenv("ANX_SERVO_CALIB_DEG", "0,90,45,90,120")
+    assert sp.calibration_degrees() == {0: 0, 1: 90, 2: 45, 3: 90, 4: 120}
+
+
+def test_calibrate_servos_drives_oem_mid(monkeypatch):
+    from anx_bridge import servo_positions as sp
+    from anx_bridge import servos as sv
+
+    monkeypatch.delenv("ANX_SERVO_CALIB_DEG", raising=False)
+
+    class _Fake:
+        def __init__(self):
+            self.nowPos = [0, 90, 90, 90, 90]
+            self.initPos = list(self.nowPos)
+            self.minPos = [0] * 8
+            self.maxPos = [180] * 8
+            self.goalPos = list(self.nowPos)
+            self.lastPos = list(self.nowPos)
+            self.bufferPos = [float(x) for x in self.nowPos]
+            self.writes = []
+            self.scMode = "auto"
+            self.wiggleDirection = 0
+            self.paused = 0
+
+        def setPWM(self, channel, deg):
+            self.nowPos[channel] = int(deg)
+            self.writes.append((channel, int(deg)))
+
+        def stopWiggle(self):
+            self.paused += 1
+            self.scMode = "certain"
+
+        def pause(self):
+            self.paused += 1
+
+    sv._all_ctrls.clear()
+    sv._primary_ctrl = None
+    sv._armed = False
+    sp._ctrl = None
+    sp._goals_ui.clear()
+    sp._actual_ui.clear()
+    sp._apply_wired = False
+
+    fake = _Fake()
+    sp.bind_servo_ctrl(fake)
+    applied = sp.calibrate_servos()
+
+    assert applied == {0: 90, 1: 90, 2: 90, 3: 90, 4: 90}
+    assert fake.writes == [(0, 90), (1, 90), (2, 90), (3, 90), (4, 90)]
+    # The shoulder safe window is 0–35°, but calibration bypasses it on purpose.
+    assert fake.nowPos[0] == 90
+    # Display state is clamped to the safe window.
+    assert sp._goals_ui[0] == 35

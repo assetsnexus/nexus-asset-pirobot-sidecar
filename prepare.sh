@@ -77,6 +77,13 @@ fi
 
 set_env_if_empty ROBOT_CONTROL_PASSWORD "$(gen_secret)"
 
+# Replace the vendor's legacy default so the UI/WS are not open with admin:123456.
+cur_pw="$(env_file_value .env ROBOT_CONTROL_PASSWORD)"
+if [[ "$cur_pw" == "123456" || "$cur_pw" == "change-me" ]]; then
+  set_key_in_file .env ROBOT_CONTROL_PASSWORD "$(gen_secret)"
+  echo "  replaced default ROBOT_CONTROL_PASSWORD with a random secret"
+fi
+
 side_mqtt="$(env_file_value .env MQTT_PASSWORD)"
 if [[ -z "$side_mqtt" ]]; then
   if [[ ! -f "$IPC_DIR/.env" ]]; then

@@ -40,6 +40,23 @@ set_key() {
   fi
 }
 
+gen_pw() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 16
+  else
+    head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'
+  fi
+}
+
+# Secure control password: replace empty or the vendor's legacy default so the
+# UI and control WebSocket are never open with admin:123456.
+CUR_PW="$(grep -E '^ROBOT_CONTROL_PASSWORD=' .env | head -1 | cut -d= -f2- | tr -d '\r"')"
+if [[ -z "$CUR_PW" || "$CUR_PW" == "123456" || "$CUR_PW" == "change-me" ]]; then
+  NEW_PW="$(gen_pw)"
+  set_key ROBOT_CONTROL_PASSWORD "$NEW_PW"
+  echo "Generated ROBOT_CONTROL_PASSWORD (login: admin / ${NEW_PW})"
+fi
+
 # Host network: HTTPS/WSS bind on the Pi LAN/VPN interfaces (Docker port-proxy
 # drops TLS ClientHello to <lan-ip>:5000). MQTT uses ipc's published host port.
 MQTT_TLS_PORT="${MQTT_TLS_PORT:-28883}"
@@ -137,7 +154,7 @@ echo "Health (local): curl -sk https://127.0.0.1:${PORT}/health"
 if [[ -n "$LAN_IP" ]]; then
   echo "Health (LAN):   curl -sk https://${LAN_IP}:${PORT}/health"
 fi
-echo "UI: https://<pi-ip>:${PORT}/  Control WSS: wss://<pi-ip>:8888  (login admin:123456)"
+echo "UI: https://<pi-ip>:${PORT}/  Control WSS: wss://<pi-ip>:8888  (login admin / ROBOT_CONTROL_PASSWORD from .env)"
 echo "Browser will warn on the self-signed cert from data/certs/robot.crt — that is expected."
 echo "Use https:// only (not http://). Always pass curl -sk for the self-signed cert."
 sleep 2

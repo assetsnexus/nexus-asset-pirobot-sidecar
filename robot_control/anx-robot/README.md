@@ -57,6 +57,34 @@ Key env vars:
 | `ANX_IDLE_POLICE_MS` | `3000` | manual light override decay |
 | `MQTT_BROKER` / `MQTT_CA_FILE` | — | broker URL and CA |
 
+## Security / login
+
+The vendor UI (f5fe667) has no login gate and its control WebSocket sends a
+hardcoded `admin:123456`, so anyone on the intranet could drive the robot. The
+overlay fixes that:
+
+- The Flask UI is behind a session login at `/login` (username `admin`, password
+  `ROBOT_CONTROL_PASSWORD`). Every path except `/health`, `/login` and `/logout`
+  requires the signed session cookie; `/anx/*` and `/video_feed` return `401`
+  instead of redirecting.
+- The control WebSocket (`:8888`) authenticates with the same session cookie
+  (browsers) or `admin:<ROBOT_CONTROL_PASSWORD>` (CLI clients). The UI's
+  hardcoded first message is ignored.
+- `prepare.sh` / `up.sh` generate a random `ROBOT_CONTROL_PASSWORD` when it is
+  empty or still the legacy default (`123456` / `change-me`).
+
+`FLASK_SECRET_KEY` optionally pins the session signing key; otherwise it is
+DERIVED from `ROBOT_CONTROL_PASSWORD` (changing the password invalidates old
+sessions).
+
+## Calibration action
+
+The UI's **Actions** panel has a **Calibration position** button. It drives all
+five servos to the OEM calibration pose (90°, `ANX_SERVO_CALIB_DEG` overrides)
+and holds torque. Use it only **before the arm is assembled** — the shoulder
+calibration angle is past its mechanical stop. Normal operation keeps the
+overlay's safe shoulder window (0–35°).
+
 ## LED status mapping
 
 The WS2812 modules are driven through the vendor `Adeept_SPI_LedPixel` class

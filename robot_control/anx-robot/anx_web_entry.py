@@ -461,6 +461,18 @@ def _install_servo_api(flask_app) -> None:
             _log.exception("anx/servos/calibrate failed")
             return jsonify({"ok": False, "error": str(exc)}), 500
 
+    @flask_app.route("/anx/servos/release", methods=["POST"])
+    def anx_servos_release():
+        """Drop servo torque (release) after calibration or when idle."""
+        try:
+            from anx_bridge.servos import release_servos
+
+            release_servos()
+            return jsonify({"ok": True, "servos": describe_servos()}), 200
+        except Exception as exc:
+            _log.exception("anx/servos/release failed")
+            return jsonify({"ok": False, "error": str(exc)}), 500
+
     @flask_app.route("/anx/power", methods=["GET"])
     def anx_power_get():
         return jsonify(power_payload()), 200
@@ -614,6 +626,77 @@ def _install_ui_https_rewrites() -> None:
         _log.info("patched %s JS file(s) for protocol-aware WS + video_feed URLs", patched)
 
 
+def _overlay_body_snippet() -> str:
+    """Latency HUD + the overlay scripts, injected before </body>."""
+    marker = "/* anx-latency-hud */"
+    return (
+        f"<script>{marker}\n"
+        "(function(){"
+        "var el=document.createElement('div');"
+        "el.id='anx-latency';"
+        "el.style.cssText='position:fixed;top:8px;right:8px;z-index:99999;"
+        "background:rgba(0,0,0,.7);color:#9f9;font:12px/1.4 ui-monospace,monospace;"
+        "padding:6px 10px;border-radius:4px;pointer-events:none;white-space:pre';"
+        "el.textContent='latency: —';"
+        "function mount(){if(document.body&&!document.getElementById('anx-latency'))"
+        "document.body.appendChild(el);}"
+        "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount);"
+        "else mount();"
+        "function paint(rtt,vid){"
+        "var parts=['RTT '+(rtt==null?'—':rtt+' ms')];"
+        "if(vid!=null)parts.push('video '+vid+' ms');"
+        "el.textContent=parts.join(' · ');"
+        "var n=rtt==null?999:rtt;"
+        "el.style.color=n<80?'#9f9':n<200?'#ff9':'#f99';"
+        "}"
+        "async function tick(){"
+        "var t0=performance.now();"
+        "try{"
+        "var r=await fetch('/health',{cache:'no-store'});"
+        "if(!r.ok)throw new Error('http '+r.status);"
+        "await r.json();"
+        "paint(Math.round(performance.now()-t0),window.__anxVideoMs);"
+        "}catch(e){paint(null,window.__anxVideoMs);el.style.color='#f99';"
+        "el.textContent='RTT err · video '+(window.__anxVideoMs==null?'—':window.__anxVideoMs+' ms');}"
+        "}"
+        "setInterval(tick,1000);tick();"
+        "})();</script>"
+        '<script src="/anx/arm_sliders.js" defer></script>'
+        '<script src="/anx/actions.js" defer></script>'
+        '<script src="/anx/power_badge.js" defer></script>'
+    )
+
+
+def _install_overlay_injection(flask_app) -> None:
+    """Inject the overlay scripts into every served HTML page.
+
+    The on-disk `index.html` patch (`_install_latency_hud`) is fragile: a clean
+    image, a read-only file or a stale patch silently drops the arm sliders /
+    power badge / actions panels. Injecting at request time guarantees the
+    scripts load regardless of the on-disk state.
+    """
+
+    @flask_app.after_request
+    def _anx_inject_overlays(response):
+        try:
+            if response.mimetype != "text/html":
+                return response
+            if request.path in ("/login", "/logout"):
+                return response
+            html = response.get_data(as_text=True)
+            if "/anx/arm_sliders.js" in html and "/anx/actions.js" in html:
+                return response
+            snippet = _overlay_body_snippet()
+            if "</body>" in html:
+                html = html.replace("</body>", snippet + "</body>", 1)
+            else:
+                html = html + snippet
+            response.set_data(html)
+        except Exception as exc:  # never break the page on an injection error
+            _log.debug("overlay injection skipped: %s", exc)
+        return response
+
+
 def _install_latency_hud() -> None:
     """Inject latency HUD, WSS cert dialog (early), and Arm/Hard Ware overlays."""
     web_dir = Path(os.environ.get("ANX_ROBOT_WEB_DIR", "/app"))
@@ -644,42 +727,7 @@ def _install_latency_hud() -> None:
         changed = True
 
     if marker not in html:
-        snippet = (
-            f"<script>{marker}\n"
-            "(function(){"
-            "var el=document.createElement('div');"
-            "el.id='anx-latency';"
-            "el.style.cssText='position:fixed;top:8px;right:8px;z-index:99999;"
-            "background:rgba(0,0,0,.7);color:#9f9;font:12px/1.4 ui-monospace,monospace;"
-            "padding:6px 10px;border-radius:4px;pointer-events:none;white-space:pre';"
-            "el.textContent='latency: —';"
-            "function mount(){if(document.body&&!document.getElementById('anx-latency'))"
-            "document.body.appendChild(el);}"
-            "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount);"
-            "else mount();"
-            "function paint(rtt,vid){"
-            "var parts=['RTT '+(rtt==null?'—':rtt+' ms')];"
-            "if(vid!=null)parts.push('video '+vid+' ms');"
-            "el.textContent=parts.join(' · ');"
-            "var n=rtt==null?999:rtt;"
-            "el.style.color=n<80?'#9f9':n<200?'#ff9':'#f99';"
-            "}"
-            "async function tick(){"
-            "var t0=performance.now();"
-            "try{"
-            "var r=await fetch('/health',{cache:'no-store'});"
-            "if(!r.ok)throw new Error('http '+r.status);"
-            "await r.json();"
-            "paint(Math.round(performance.now()-t0),window.__anxVideoMs);"
-            "}catch(e){paint(null,window.__anxVideoMs);el.style.color='#f99';"
-            "el.textContent='RTT err · video '+(window.__anxVideoMs==null?'—':window.__anxVideoMs+' ms');}"
-            "}"
-            "setInterval(tick,1000);tick();"
-            "})();</script>"
-            '<script src="/anx/arm_sliders.js" defer></script>'
-            '<script src="/anx/actions.js" defer></script>'
-            '<script src="/anx/power_badge.js" defer></script>'
-        )
+        snippet = _overlay_body_snippet()
         if "</body>" in html:
             html = html.replace("</body>", snippet + "</body>", 1)
         else:
@@ -1256,6 +1304,7 @@ def main() -> None:
     _load_vendor_app()
     _install_static_fallback()
     _install_health()
+    _install_overlay_injection(app)
     _install_ui_https_rewrites()
     _install_latency_hud()
     _start_anx_bridge()

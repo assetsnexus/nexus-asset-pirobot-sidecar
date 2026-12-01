@@ -84,6 +84,42 @@ def test_login_fails_closed_without_password(web_entry, monkeypatch):
     assert client.post("/login", data={"username": "admin", "password": ""}).status_code == 503
 
 
+def test_overlay_injection_adds_scripts_to_html(web_entry, monkeypatch):
+    monkeypatch.setenv("ROBOT_CONTROL_PASSWORD", "s3cret")
+    from flask import Flask
+
+    app = Flask("anx-test")
+    web_entry._install_health(flask_app=app)
+    web_entry._install_overlay_injection(app)
+
+    @app.route("/")
+    def index():
+        return "<html><body><div id=app></div></body></html>"
+
+    client = app.test_client()
+    client.post("/login", data={"username": "admin", "password": "s3cret"})
+    r = client.get("/")
+    assert r.status_code == 200
+    html = r.get_data(as_text=True)
+    # The arm sliders, calibration actions and power/latency panels must load
+    # even when the on-disk index.html patch did not run.
+    assert "/anx/arm_sliders.js" in html
+    assert "/anx/actions.js" in html
+    assert "/anx/power_badge.js" in html
+
+
+def test_release_endpoint_is_gated_and_works(web_entry, monkeypatch):
+    monkeypatch.setenv("ROBOT_CONTROL_PASSWORD", "s3cret")
+    app = _fresh_app()
+    web_entry._install_health(flask_app=app)
+    client = app.test_client()
+    assert client.post("/anx/servos/release", json={}).status_code == 401
+    client.post("/login", data={"username": "admin", "password": "s3cret"})
+    r = client.post("/anx/servos/release", json={})
+    assert r.status_code == 200
+    assert r.get_json()["ok"] is True
+
+
 def test_session_cookie_ok(web_entry, monkeypatch):
     monkeypatch.setenv("ROBOT_CONTROL_PASSWORD", "s3cret")
     from flask.sessions import SecureCookieSessionInterface

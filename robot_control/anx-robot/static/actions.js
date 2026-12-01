@@ -74,7 +74,7 @@
     if (!ok) return;
     state.busy = true;
     var box = document.getElementById(MARKER);
-    var btn = box && box.querySelector(".act");
+    var btn = box && box.querySelector(".act-calibrate");
     if (btn) btn.disabled = true;
     setStatus("Moving to calibration position…", "");
     fetch("/anx/servos/calibrate", {
@@ -101,7 +101,37 @@
       .finally(function () {
         state.busy = false;
         var b = document.getElementById(MARKER);
-        var button = b && b.querySelector(".act");
+        var button = b && b.querySelector(".act-calibrate");
+        if (button) button.disabled = false;
+      });
+  }
+
+  function release() {
+    if (state.busy) return;
+    state.busy = true;
+    var box = document.getElementById(MARKER);
+    var btn = box && box.querySelector(".act-release");
+    if (btn) btn.disabled = true;
+    setStatus("Releasing servos…", "");
+    fetch("/anx/servos/release", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      cache: "no-store",
+    })
+      .then(function (r) {
+        return r.json().then(function (body) {
+          if (!r.ok || body.ok === false) throw new Error(body.error || "http " + r.status);
+          setStatus("Servos released (limp)", "ok");
+        });
+      })
+      .catch(function (err) {
+        setStatus("Release failed: " + (err && err.message ? err.message : err), "err");
+      })
+      .finally(function () {
+        state.busy = false;
+        var b = document.getElementById(MARKER);
+        var button = b && b.querySelector(".act-release");
         if (button) button.disabled = false;
       });
   }
@@ -121,12 +151,16 @@
     box.innerHTML =
       '<summary><span>Actions</span><span class="chev">▸</span></summary>' +
       '<div class="body">' +
-      '<button type="button" class="act">Calibration position' +
+      '<button type="button" class="act act-calibrate">Calibration position' +
       "<small>Move all servos to 90° for horn alignment (before assembly)</small></button>" +
+      '<button type="button" class="act act-release">Release servos' +
+      "<small>Drop torque so the arm goes limp</small></button>" +
       '<div class="status"></div>' +
       "</div>";
-    var btn = box.querySelector(".act");
+    var btn = box.querySelector(".act-calibrate");
     if (btn) btn.addEventListener("click", calibrate);
+    var rel = box.querySelector(".act-release");
+    if (rel) rel.addEventListener("click", release);
     if (anchor && anchor.parentElement) {
       anchor.parentElement.insertBefore(box, anchor.nextSibling);
     } else if (anchor) {

@@ -257,9 +257,31 @@ def history_series(*, window_s: float = _HISTORY_SEC) -> List[dict]:
         ]
 
 
+def read_throttle() -> Optional[int]:
+    """Read the Pi throttle bitmask (`vcgencmd get_throttled`).
+
+    Bits (now): 0x1 under-voltage, 0x2 arm freq capped, 0x4 throttled,
+    0x8 soft temp limit. Bits (since boot): 0x10000..0x80000. ``None`` when
+    vcgencmd is unavailable (non-Pi host).
+    """
+    try:
+        import subprocess
+
+        out = subprocess.run(
+            ["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=2
+        )
+        if out.returncode != 0:
+            return None
+        raw = out.stdout.strip().split("=")[-1]
+        return int(raw, 16)
+    except Exception:
+        return None
+
+
 def power_payload() -> dict:
     """JSON for ``GET /anx/power`` — load W + current A series (last 7s)."""
     s = sample_power()
+    throttle = read_throttle()
     if s is None:
         return {
             "ok": False,
@@ -267,6 +289,8 @@ def power_payload() -> dict:
             "error": "no battery ADC (ADS7830)",
             "series": [],
             "window_s": _HISTORY_SEC,
+            "throttle_flags": throttle,
+            "throttled": bool(throttle and (throttle & 0xF)),
         }
     series = history_series()
     return {
@@ -288,6 +312,8 @@ def power_payload() -> dict:
         "series": series,
         "window_s": _HISTORY_SEC,
         "ts": s.ts,
+        "throttle_flags": throttle,
+        "throttled": bool(throttle and (throttle & 0xF)),
     }
 
 

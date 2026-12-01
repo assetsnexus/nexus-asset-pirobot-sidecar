@@ -1,13 +1,9 @@
-"""Hardcoded RaspTank joint limits (PCA9685 channels 0–4).
+"""RaspTank joint limits (PCA9685 channels 0–4).
 
-Stock Adeept range is 0–180° electrically. On this robot mechanical stops are
-tighter — especially the shoulder (ch0):
-
-* PWM **0°** = upright rest (90° opposite stock mid).
-* PWM **↑** = forward / down toward the stall (stock mid ~90° jams).
-
-Slider degrees are **PWM degrees** for the shoulder (no invert). Keep max well
-below the forward stall so the arm cannot be commanded past the stop.
+Use the **Adeept original** range and init: every joint is 0–180° with the
+stock mid (90°) as the rest/init pose. The overlay must not clamp or offset the
+servo positions relative to the base firmware — a jammed shoulder is handled by
+the stall guard (release + error), not by silently changing the servo's range.
 """
 from __future__ import annotations
 
@@ -35,12 +31,7 @@ class ServoLimit:
         return self.min_deg + self.max_deg - ui
 
     def pwm_to_ui(self, pwm_deg: int) -> int:
-        """PCA9685 degrees → logical slider angle.
-
-        Do **not** clamp PWM into [min,max] before mapping — vendor ``nowPos``
-        may still be stock mid (90°) outside our safe window; clamping first
-        then inverting would flip upright/down incorrectly.
-        """
+        """PCA9685 degrees → logical slider angle."""
         pwm = max(0, min(180, int(pwm_deg)))
         if self.invert:
             ui = self.min_deg + self.max_deg - pwm
@@ -60,13 +51,13 @@ class ServoLimit:
         return self.min_deg
 
 
-# Shoulder: UI == PWM. Rest/upright at 0°. Cap well below forward stall (~90°).
+# Adeept original: 0–180° electrical range, stock mid 90° as init/rest.
 RASPTANK_SERVO_LIMITS: Dict[int, ServoLimit] = {
-    0: ServoLimit(0, "Shoulder", 0, 35, 0, invert=False),
-    1: ServoLimit(1, "Elbow", 15, 165, 90),
-    2: ServoLimit(2, "Wrist", 20, 160, 90),
-    3: ServoLimit(3, "Gripper", 40, 140, 90),
-    4: ServoLimit(4, "Camera", 40, 140, 90),
+    0: ServoLimit(0, "Shoulder", 0, 180, 90, invert=False),
+    1: ServoLimit(1, "Elbow", 0, 180, 90),
+    2: ServoLimit(2, "Wrist", 0, 180, 90),
+    3: ServoLimit(3, "Gripper", 0, 180, 90),
+    4: ServoLimit(4, "Camera", 0, 180, 90),
 }
 
 

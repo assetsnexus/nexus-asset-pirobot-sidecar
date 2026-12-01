@@ -136,7 +136,7 @@
     });
     html +=
       '<div class="row-actions">' +
-      '<button type="button" class="center-btn">Center all</button>' +
+      '<button type="button" class="center-btn">Init position</button>' +
       '<button type="button" class="release-btn">Release</button>' +
       '</div>';
     html +=
@@ -156,11 +156,26 @@
   }
 
   function centerAll() {
-    var positions = {};
-    state.servos.forEach(function (s) {
-      positions[s.channel] = s.rest != null ? s.rest : s.deg;
-    });
-    postPositions(positions, "Centered");
+    // OEM assembly/calibration pose: the vendor initPos (handbook position),
+    // not a hardcoded centre. Same as the Adeept command-line moveInit.
+    fetch("/anx/servos/calibrate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      cache: "no-store",
+    })
+      .then(function (r) {
+        return r.json().then(function (body) {
+          if (!r.ok || body.ok === false) throw new Error(body.error || "http " + r.status);
+          if (body.servos) {
+            state.servos = body.servos;
+            renderRows();
+          }
+        });
+      })
+      .catch(function (err) {
+        console.warn("anx arm slider init:", err);
+      });
   }
 
   function releaseAll() {

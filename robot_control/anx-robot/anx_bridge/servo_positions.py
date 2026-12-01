@@ -315,13 +315,13 @@ def calibration_degrees() -> Dict[int, int]:
 
 
 def calibrate_servos(*, ctrl: Any = None) -> Dict[int, int]:
-    """Drive every servo to the OEM calibration position and hold torque.
+    """Drive every servo to the OEM calibration position (vendor ``initPos``).
 
-    Bypasses the overlay's safe limits on purpose: this is for horn alignment
-    *before* assembly. Do not use with the arm assembled — the shoulder
-    calibration angle (90°) is past its mechanical stop.
+    This is what the Adeept firmware does on the command line for assembly:
+    every servo goes to its ``initPos`` — the position shown in the handbook
+    pictures — whatever the OEM defines (90° by default, or a custom value).
+    It is **not** "centering": the OEM's ``initPos`` is the assembly/setup pose.
     """
-    calib = calibration_degrees()
     _wire_slew_apply()
     with _lock:
         sc = ctrl if ctrl is not None else _ctrl
@@ -330,8 +330,13 @@ def calibrate_servos(*, ctrl: Any = None) -> Dict[int, int]:
         bind_servo_ctrl(sc)
         ensure_servos_armed(sc, park_arm=False)
         stop_all_wiggle()
+        init_pos = list(getattr(sc, "initPos", None) or [])
+        if not init_pos:
+            # Fall back to the OEM default when the vendor ctrl has no initPos.
+            init_pos = list(_CALIB_DEFAULT)
         applied: Dict[int, int] = {}
-        for ch, pwm in calib.items():
+        for ch in range(min(len(init_pos), 8)):
+            pwm = int(init_pos[ch])
             try:
                 if hasattr(sc, "setPWM"):
                     sc.setPWM(ch, pwm)
@@ -343,13 +348,15 @@ def calibrate_servos(*, ctrl: Any = None) -> Dict[int, int]:
                 logger.exception("calibrate ch%s failed", ch)
                 continue
             sync_channel_soft_state(ch, pwm)
-            lim = servo_limit(ch)
-            ui = lim.pwm_to_ui(pwm)
+            try:
+                ui = servo_limit(ch).pwm_to_ui(pwm)
+            except KeyError:
+                ui = pwm
             _goals_ui[ch] = ui
             _actual_ui[ch] = ui
             get_slew().sync_pos(ch, float(pwm))
             applied[ch] = pwm
-        logger.info("servos moved to calibration position %s", applied)
+        logger.info("servos moved to OEM calibration position (initPos) %s", applied)
         return applied
 
 

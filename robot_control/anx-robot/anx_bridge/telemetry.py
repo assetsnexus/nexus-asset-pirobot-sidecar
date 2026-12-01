@@ -35,6 +35,8 @@ def build_telemetry(
         "safety_stalled": bool(state.get("safety_stalled", False)),
         "safety_error": state.get("safety_error"),
         "control_powered": bool(state.get("control_powered", False)),
+        "host_throttle_flags": host.get("throttle_flags"),
+        "host_throttled": bool(host.get("throttle_flags") and (int(host["throttle_flags"]) & 0xF)),
         "ultrasonic_distance_cm": ultra_cm,
         "ultrasonic_mm": ultra_mm,
         "distance_mm": sensors.get("distance_mm", ultra_mm),

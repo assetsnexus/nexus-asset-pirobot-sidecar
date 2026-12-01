@@ -511,7 +511,7 @@ def test_arm_rest_deg_clamped(monkeypatch):
     from anx_bridge.servos import arm_rest_deg, park_arm_upright
 
     monkeypatch.delenv("ANX_ARM_REST_DEG", raising=False)
-    assert arm_rest_deg() == 0
+    assert arm_rest_deg() == 90
     monkeypatch.setenv("ANX_ARM_REST_DEG", "200")
     assert arm_rest_deg() == 180
     monkeypatch.setenv("ANX_ARM_REST_DEG", "-10")
@@ -572,12 +572,12 @@ def test_servos_idle_until_armed(monkeypatch):
 
     servos.ensure_servos_armed(fake, park_arm=True)
     assert servos.servos_armed() is True
-    assert fake.set_calls == [(0, 0)]
-    assert fake.initPos[0] == 0
+    assert fake.set_calls == [(0, 90)]
+    assert fake.initPos[0] == 90
 
     # Idempotent while armed.
     servos.ensure_servos_armed(fake, park_arm=True)
-    assert fake.set_calls == [(0, 0)]
+    assert fake.set_calls == [(0, 90)]
 
     servos.release_servos_if_idle(connected=True)
     assert servos.servos_armed() is True
@@ -811,14 +811,15 @@ def test_shoulder_pwm_native_and_slew_goal(monkeypatch):
     sv.register_servo_ctrl(other)
     lim = servo_limit(0)
     assert not lim.invert
-    assert lim.rest_deg == 0
-    assert lim.max_deg == 35
+    # Adeept original: 0–180° range, stock mid 90° as rest.
+    assert lim.rest_deg == 90
+    assert lim.max_deg == 180
     assert lim.ui_to_pwm(0) == 0
-    assert lim.ui_to_pwm(35) == 35
-    # Stock mid 90° outside window → clamp to max, do not invert to "down".
-    assert lim.pwm_to_ui(90) == 35
-    assert fake.maxPos[0] == 35
-    assert other.maxPos[0] == 35
+    assert lim.ui_to_pwm(180) == 180
+    assert lim.pwm_to_ui(90) == 90
+    # No overlay clamp: the vendor range is left untouched.
+    assert fake.maxPos[0] == 180
+    assert other.maxPos[0] == 180
 
     goal = sp.set_servo_angle(0, 20)
     assert goal == 20
@@ -839,8 +840,8 @@ def test_shoulder_pwm_native_and_slew_goal(monkeypatch):
     mid = sp._goals_ui[0]
     assert sp.hold_servo_action("armDown")
     assert sp._goals_ui[0] > mid
-    # Hard clamp — slider/hold cannot command past mechanical stall.
-    assert sp.set_servo_angle(0, 90, immediate=True) == 35
+    # Adeept range: 90° is a valid command (no overlay clamp).
+    assert sp.set_servo_angle(0, 90, immediate=True) == 90
 
 
 def test_power_history_series_uses_epoch_ms(monkeypatch):

@@ -152,7 +152,7 @@
       '<summary><span>Actions</span><span class="chev">▸</span></summary>' +
       '<div class="body">' +
       '<button type="button" class="act act-calibrate">Calibration position' +
-      "<small>Move all servos to 90° for horn alignment (before assembly)</small></button>" +
+      "<small>OEM assembly pose (vendor initPos, as in the handbook)</small></button>" +
       '<button type="button" class="act act-release">Release servos' +
       "<small>Drop torque so the arm goes limp</small></button>" +
       '<div class="status"></div>' +

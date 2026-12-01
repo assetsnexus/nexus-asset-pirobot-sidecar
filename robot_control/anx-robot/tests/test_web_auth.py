@@ -251,7 +251,8 @@ def test_calibrate_servos_drives_oem_mid(monkeypatch):
     class _Fake:
         def __init__(self):
             self.nowPos = [0, 90, 90, 90, 90]
-            self.initPos = list(self.nowPos)
+            # OEM assembly/calibration pose (vendor initPos).
+            self.initPos = [90, 90, 90, 90, 90]
             self.minPos = [0] * 8
             self.maxPos = [180] * 8
             self.goalPos = list(self.nowPos)
@@ -287,7 +288,6 @@ def test_calibrate_servos_drives_oem_mid(monkeypatch):
 
     assert applied == {0: 90, 1: 90, 2: 90, 3: 90, 4: 90}
     assert fake.writes == [(0, 90), (1, 90), (2, 90), (3, 90), (4, 90)]
-    # The shoulder safe window is 0–35°, but calibration bypasses it on purpose.
+    # Adeept original range: 90° is a valid position (no overlay clamp).
     assert fake.nowPos[0] == 90
-    # Display state is clamped to the safe window.
-    assert sp._goals_ui[0] == 35
+    assert sp._goals_ui[0] == 90

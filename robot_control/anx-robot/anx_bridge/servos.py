@@ -20,9 +20,10 @@ logger = logging.getLogger(__name__)
 
 ARM_CHANNEL = 0
 SERVO_CHANNELS = 8
-# Stock mid (90°) stalls the shoulder forward. Init must aim 90° the other way
-# (0°) — never drive/hold 90° or 180° on channel 0.
-_DEFAULT_ARM_REST_DEG = 0
+# Adeept original: every joint inits at the stock mid (90°). The overlay must
+# not offset the servo positions; a jammed shoulder is handled by the stall
+# guard (release + error), not by changing the servo's range.
+_DEFAULT_ARM_REST_DEG = 90
 
 _armed = False
 _primary_ctrl: Any = None
@@ -88,33 +89,14 @@ def all_servo_ctrls() -> List[Any]:
 
 
 def apply_shoulder_endstops(ctrl: Any = None) -> None:
-    """Clamp PCA channel-0 software stops to overlay shoulder limits.
+    """No-op: keep the Adeept original 0–180° range and 90° init.
 
-    Vendor defaults are 0–180°. A leftover ``wiggle`` thread will drive to
-    ``maxPos[0]`` and stall the horn past the mechanical stop. Keep every
-    registered ServoCtrl's ch0 window inside the safe overlay range.
+    The overlay used to clamp channel 0 to a narrow window and rewrite its
+    init to 0°, which offset the servo positions from the base firmware and
+    made the shoulder drive into the hull. The stall guard is the safety rail
+    now, so the servo range/init stay exactly as Adeept ships them.
     """
-    try:
-        from .servo_limits import servo_limit
-
-        lim = servo_limit(ARM_CHANNEL)
-    except Exception:
-        return
-    targets = [ctrl] if ctrl is not None else all_servo_ctrls()
-    for sc in targets:
-        if sc is None:
-            continue
-        try:
-            if hasattr(sc, "minPos") and len(sc.minPos) > ARM_CHANNEL:
-                sc.minPos[ARM_CHANNEL] = int(lim.min_deg)
-            if hasattr(sc, "maxPos") and len(sc.maxPos) > ARM_CHANNEL:
-                sc.maxPos[ARM_CHANNEL] = int(lim.max_deg)
-            if hasattr(sc, "initPos") and len(sc.initPos) > ARM_CHANNEL:
-                # Never leave stock mid (90°) as the init target for shoulder.
-                if int(sc.initPos[ARM_CHANNEL]) > lim.max_deg:
-                    sc.initPos[ARM_CHANNEL] = int(lim.rest_deg)
-        except Exception:
-            logger.debug("apply_shoulder_endstops failed", exc_info=True)
+    return
 
 
 def sync_channel_soft_state(channel: int, pwm_deg: int) -> None:
@@ -362,89 +344,36 @@ def install_vendor_move_init_patch() -> None:
         return
 
     rest = arm_rest_deg()
-    try:
-        # Module-level defaults used when ServoCtrl builds initPos.
-        if hasattr(RPIservo, "init_pwm0"):
-            RPIservo.init_pwm0 = rest
-    except Exception:
-        logger.debug("could not set RPIservo.init_pwm0", exc_info=True)
-
     if not hasattr(RPIservo, "ServoCtrl"):
         return
-    orig_move_init = RPIservo.ServoCtrl.moveInit  # kept for reference / future fallback
-    _ = orig_move_init
+    orig_move_init = RPIservo.ServoCtrl.moveInit
     orig_single = getattr(RPIservo.ServoCtrl, "singleServo", None)
     orig_set_pwm = getattr(RPIservo.ServoCtrl, "setPWM", None)
     orig_set_angle = getattr(RPIservo.ServoCtrl, "set_angle", None)
 
     def move_init_safe(self, *args, **kwargs):
-        """Soft-align rest targets; do not hold PWM (boot sequence moves later)."""
-        rest = arm_rest_deg()
-        try:
-            if hasattr(self, "initPos") and len(self.initPos) > ARM_CHANNEL:
-                self.initPos[ARM_CHANNEL] = rest
-            for attr in ("goalPos", "nowPos", "lastPos", "bufferPos"):
-                arr = getattr(self, attr, None)
-                if arr is not None and len(arr) > ARM_CHANNEL:
-                    arr[ARM_CHANNEL] = float(rest) if attr == "bufferPos" else int(rest)
-            # Align non-shoulder goals to initPos without energizing yet — boot
-            # choreography performs the real move after the reconnect grace window.
-            for i in range(min(len(getattr(self, "initPos", [])), 8)):
-                if i == ARM_CHANNEL:
-                    continue
-                for attr in ("goalPos", "nowPos", "lastPos"):
-                    arr = getattr(self, attr, None)
-                    if arr is not None and len(arr) > i:
-                        arr[i] = int(self.initPos[i])
-                buf = getattr(self, "bufferPos", None)
-                if buf is not None and len(buf) > i:
-                    buf[i] = float(self.initPos[i])
-        except Exception:
-            logger.debug("moveInit soft-state rewrite failed", exc_info=True)
+        """Adeept original: drive every servo to initPos (90°) and hold.
+
+        The overlay no longer rewrites the init/positions — the servo range and
+        init stay exactly as the base firmware ships them. A jammed shoulder is
+        handled by the stall guard (release + error).
+        """
         register_servo_ctrl(self)
-        apply_shoulder_endstops(self)
         stop_all_wiggle()
-        # Intentionally skip orig_move_init PCA writes — holding mid/rest at
-        # import melts the shoulder. schedule_boot_init() drives rest later.
-        try:
-            if hasattr(self, "pause"):
-                self.pause()
-            if hasattr(self, "scMode"):
-                self.scMode = "certain"
-        except Exception:
-            logger.debug("moveInit pause failed", exc_info=True)
-        release_servos(self)
-        logger.info(
-            "moveInit patched: soft rest=%s° (no PWM hold); boot init will move later",
-            rest,
-        )
+        if orig_move_init is not None:
+            orig_move_init(self)
+        logger.info("moveInit: Adeept original (initPos %s°)", rest)
 
     def single_servo_safe(self, ID, direcInput, speedSet):
+        """Adeept original wiggle (no overlay offset)."""
         register_servo_ctrl(self)
         stop_all_wiggle()
-        try:
-            from .servo_positions import nudge_servo_from_vendor
-
-            if nudge_servo_from_vendor(int(ID), int(direcInput)):
-                return
-        except Exception:
-            logger.debug("overlay nudge from singleServo failed", exc_info=True)
-        # Non-arm channels / fallback: still avoid multi-ctrl fights.
         if orig_single is not None:
-            stop_all_wiggle()
             return orig_single(self, ID, direcInput, speedSet)
 
     def set_pwm_safe(self, ID, PWM_input):
         register_servo_ctrl(self)
         pwm = int(PWM_input)
-        if int(ID) == ARM_CHANNEL:
-            try:
-                from .servo_limits import servo_limit
-
-                pwm = servo_limit(ARM_CHANNEL).clamp(pwm)
-            except Exception:
-                pwm = max(0, min(35, pwm))
-            apply_shoulder_endstops(self)
         if orig_set_pwm is not None:
             orig_set_pwm(self, ID, pwm)
         sync_channel_soft_state(int(ID), pwm)
@@ -452,14 +381,6 @@ def install_vendor_move_init_patch() -> None:
     def set_angle_safe(self, ID, angle_input):
         register_servo_ctrl(self)
         angle = int(round(float(angle_input)))
-        if int(ID) == ARM_CHANNEL:
-            try:
-                from .servo_limits import servo_limit
-
-                angle = servo_limit(ARM_CHANNEL).clamp(angle)
-            except Exception:
-                angle = max(0, min(35, angle))
-            apply_shoulder_endstops(self)
         # Reuse the cached Servo object (the vendor builds a new one per call).
         try:
             _cached_servo(self, int(ID)).angle = angle
@@ -477,7 +398,5 @@ def install_vendor_move_init_patch() -> None:
         RPIservo.ServoCtrl.set_angle = set_angle_safe  # type: ignore[method-assign]
     _move_init_patched = True
     logger.info(
-        "patched RPIservo.ServoCtrl.moveInit + singleServo + setPWM/set_angle "
-        "(shoulder rest=%s°, max clamped; PWM released after moveInit)",
-        rest,
+        "patched RPIservo.ServoCtrl (Adeept original positions; cached Servo objects)",
     )

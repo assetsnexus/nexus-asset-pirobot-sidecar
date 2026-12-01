@@ -752,6 +752,16 @@ def build_sample_fn(executor: Optional[HardwareExecutor] = None):
         except Exception:
             host = {}
 
+        # Pi power/thermal throttle bitmask (vcgencmd get_throttled).
+        try:
+            from .power_sense import read_throttle
+
+            flags = read_throttle()
+            if flags is not None:
+                host["throttle_flags"] = flags
+        except Exception:
+            pass
+
         sensors: dict = {}
         state: dict = {}
         if hw is not None:

@@ -66,8 +66,8 @@ set_key MQTT_BROKER "mqtts://127.0.0.1:${MQTT_TLS_PORT}"
 set_key MQTT_USER anx
 set_key MQTT_CA_FILE "/certs/ca.crt"
 set_key ANX_TOPIC_PREFIX rasptank
-# Shoulder init: 0° = 90° opposite stock mid (90° stalls forward). Then limp.
-set_key ANX_ARM_REST_DEG 0
+# Adeept original: shoulder init/rest is the stock mid (90°). Do not offset it.
+set_key ANX_ARM_REST_DEG 90
 
 # Self-signed TLS for https://:5000 and wss://:8888 (stock UI requires wss on HTTPS pages).
 # Keep the existing cert across deploys (a new cert on every start makes the

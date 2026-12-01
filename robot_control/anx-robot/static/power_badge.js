@@ -5,6 +5,7 @@
 
   var WINDOW_S = 7;
   var rttHist = []; // {t, ms}
+  var throttleHist = []; // {t, v} where v = 1 when throttled
   var warnMs = 80;
   var critMs = 200;
 
@@ -61,6 +62,13 @@
         '<span class="meta unknown">—</span>' +
         "</div>" +
         '<canvas width="320" height="64" aria-label="battery current last 7 seconds"></canvas>' +
+        "</div>" +
+        '<div class="panel" data-kind="throttle">' +
+        '<div class="head">' +
+        '<span class="title">Throttle · last 7s</span>' +
+        '<span class="meta unknown">—</span>' +
+        "</div>" +
+        '<canvas width="320" height="64" aria-label="power/thermal throttle last 7 seconds"></canvas>' +
         "</div>";
       root.appendChild(box);
     }
@@ -332,14 +340,44 @@
       });
   }
 
+  function paintThrottle(body) {
+    var els = panelEls("throttle");
+    if (!els || !els.meta || !els.canvas) return;
+    var now = Date.now();
+    var flags = body && body.throttle_flags;
+    var throttled = !!(body && body.throttled);
+    throttleHist.push({ t: now, v: throttled ? 1 : 0 });
+    trimHist(throttleHist, now);
+    if (flags == null) {
+      els.meta.className = "meta unknown";
+      els.meta.textContent = "n/a";
+    } else if (throttled) {
+      els.meta.className = "meta crit";
+      els.meta.textContent = "THROTTLED 0x" + Number(flags).toString(16);
+    } else {
+      els.meta.className = "meta ok";
+      els.meta.textContent = "ok 0x" + Number(flags).toString(16);
+    }
+    drawSeries(els.canvas, throttleHist, throttled ? "crit" : "ok", {
+      yMin: 0,
+      yMax: 1,
+      valueKey: "v",
+      now: now,
+    });
+  }
+
   function sampleBattery() {
     return fetch("/anx/power", { cache: "no-store" })
       .then(function (r) {
         return r.json();
       })
-      .then(paintBattery)
+      .then(function (body) {
+        paintBattery(body);
+        paintThrottle(body);
+      })
       .catch(function () {
         paintBattery(null);
+        paintThrottle(null);
       });
   }
 

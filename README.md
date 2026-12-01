@@ -110,6 +110,10 @@ set `ANX_ROBOT_TLS_CERT` / `ANX_ROBOT_TLS_KEY` to that cert/key, or terminate
 TLS at a proxy and set `ANX_ROBOT_TLS=false` (plain HTTP/WS on the loopback).
 Do not ship the self-signed cert to real users.
 
+`./up.sh` keeps the existing cert across deploys (it only regenerates when the
+cert is missing, expired, or no longer covers the current host/IPs). Force a
+fresh cert with `ROBOT_TLS_FORCE=1 ./up.sh`.
+
 ## Healthcheck
 
 TLS is on by default. Probe with:

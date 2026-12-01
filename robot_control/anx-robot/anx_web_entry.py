@@ -230,10 +230,15 @@ def _install_health() -> None:
     @app.route("/health")
     def health():
         tls_on = tls_enabled() and ssl_server_context() is not None
+        try:
+            from anx_bridge import __version__ as sidecar_version
+        except Exception:
+            sidecar_version = None
         return jsonify(
             {
                 "ok": True,
                 "service": "anx-robot-sidecar",
+                "version": sidecar_version,
                 "tls": tls_on,
                 "control_ws": dict(_control_ws_state),
             }

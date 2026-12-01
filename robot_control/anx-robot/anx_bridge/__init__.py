@@ -1,5 +1,9 @@
 """ANX bridge: USB gamepad or MQTT control, MQTT telemetry."""
 
+# Build version reported on GET /health so the asset node can track this
+# sidecar for the compliance audit (vulnerability matching).
+__version__ = "1.0.0"
+
 from .bridge import (
     adopt_vendor_line_sensors,
     control_socket_connected,
@@ -12,6 +16,7 @@ from .bridge import (
 )
 
 __all__ = [
+    "__version__",
     "start_bridge",
     "stop_bridge",
     "poke_node_heartbeat",

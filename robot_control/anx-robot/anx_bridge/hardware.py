@@ -790,6 +790,15 @@ def build_sample_fn(executor: Optional[HardwareExecutor] = None):
         except Exception:
             pass
 
+        # Physical control powered: true while a UI control socket is connected
+        # (remote control), false for live-only metrics/camera.
+        try:
+            from .bridge import control_socket_connected
+
+            state["control_powered"] = control_socket_connected()
+        except Exception:
+            pass
+
         return build_telemetry(
             control_source=control_source,
             deadman_trips=deadman_trips,

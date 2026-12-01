@@ -663,6 +663,35 @@ def test_status_lights_deep_blue_disconnected_blue_connected():
     assert hw.colors[-1] == "deep_blue"
 
 
+def test_status_lights_camera_orange_live_yellow():
+    from anx_bridge.idle_police import StatusLightsController
+
+    class _Hw:
+        def __init__(self):
+            self.colors = []
+
+        def set_status_blink(self, color):
+            self.colors.append(color)
+
+    hw = _Hw()
+    lights = StatusLightsController(hw, idle_ms=1000, clock=lambda: 0.0)
+    lights.set_ws_connected(True)
+    assert hw.colors[-1] == "blue"
+    # A live stream with no camera/control is yellow.
+    lights.set_live_stream(True)
+    assert hw.colors[-1] == "yellow"
+    # Camera access wins over a live stream.
+    lights.set_camera_active(True)
+    assert hw.colors[-1] == "orange"
+    # Control active keeps the connected blue (not yellow).
+    lights.set_camera_active(False)
+    lights.set_control_active(True)
+    assert hw.colors[-1] == "blue"
+    # Disconnected wins over everything.
+    lights.set_ws_connected(False)
+    assert hw.colors[-1] == "deep_blue"
+
+
 def test_idle_police_turns_on_after_quiet():
     # Compat: IdlePoliceIndicator alias still constructs StatusLightsController.
     from anx_bridge.idle_police import IdlePoliceIndicator

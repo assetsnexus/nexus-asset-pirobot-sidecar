@@ -23,16 +23,19 @@ class MqttBridge:
         publish: Optional[Callable[[str, str, bool], None]] = None,
         on_controller: Optional[Callable[[dict], None]] = None,
         on_node_heartbeat: Optional[Callable[[], None]] = None,
+        on_status: Optional[Callable[[dict], None]] = None,
     ):
         self.config = config
         self.router = router
         self._publish = publish or (lambda topic, payload, retain: None)
         self._on_controller = on_controller
         self._on_node_heartbeat = on_node_heartbeat
+        self._on_status = on_status
         self.subscriptions = [
             f"{config.topic_prefix}/cmd",
             f"{config.topic_prefix}/controller/+",
             f"{config.topic_prefix}/node_heartbeat",
+            f"{config.topic_prefix}/status",
         ]
 
     def on_message(self, topic: str, payload: str) -> None:
@@ -57,6 +60,10 @@ class MqttBridge:
         if "/controller/" in topic and isinstance(data, dict):
             if self._on_controller is not None:
                 self._on_controller(data)
+            return
+        if topic == f"{prefix}/status" or topic.endswith("/status"):
+            if self._on_status is not None and isinstance(data, dict):
+                self._on_status(data)
             return
 
     def publish_telemetry(self, body: dict[str, Any]) -> None:

@@ -17,6 +17,10 @@ MODE_RED = "red"
 MODE_BLUE = "blue"
 # Calm "not connected" colour (deep blue) instead of the alarming red blink.
 MODE_DEEP_BLUE = "deep_blue"
+# Camera is being accessed.
+MODE_ORANGE = "orange"
+# A live stream (metrics/stream) is active but no camera/control.
+MODE_YELLOW = "yellow"
 
 
 class StatusLightsController:
@@ -38,6 +42,10 @@ class StatusLightsController:
         self._ws_connected = False
         self._manual = False
         self._applied: Optional[str] = None
+        # Live activity flags reported by the asset node over MQTT.
+        self._camera_active = False
+        self._live_stream = False
+        self._control_active = False
 
     @property
     def ws_connected(self) -> bool:
@@ -72,6 +80,30 @@ class StatusLightsController:
             return
         self._last_control = self._clock()
 
+    def set_camera_active(self, active: bool) -> None:
+        """A camera is being accessed (orange)."""
+        if not self._enabled:
+            return
+        self._camera_active = bool(active)
+        if not self._manual:
+            self._apply_auto(force=True)
+
+    def set_live_stream(self, active: bool) -> None:
+        """A live stream (metrics/stream) is active (yellow when no camera/control)."""
+        if not self._enabled:
+            return
+        self._live_stream = bool(active)
+        if not self._manual:
+            self._apply_auto(force=True)
+
+    def set_control_active(self, active: bool) -> None:
+        """A control session is active (keeps the connected blue, not yellow)."""
+        if not self._enabled:
+            return
+        self._control_active = bool(active)
+        if not self._manual:
+            self._apply_auto(force=True)
+
     def note_light_override(self) -> None:
         """Any explicit light command (police / police_off / …)."""
         if not self._enabled:
@@ -102,8 +134,15 @@ class StatusLightsController:
         self._apply_auto(force=self._applied != desired)
 
     def _desired(self) -> str:
-        # Connected = blue; not connected = deep blue (calm) rather than red.
-        return MODE_BLUE if self._ws_connected else MODE_DEEP_BLUE
+        # Disconnected = deep blue (calm). Connected: camera = orange, a live
+        # stream with no camera/control = yellow, otherwise blue.
+        if not self._ws_connected:
+            return MODE_DEEP_BLUE
+        if self._camera_active:
+            return MODE_ORANGE
+        if self._live_stream and not self._control_active:
+            return MODE_YELLOW
+        return MODE_BLUE
 
     def _apply_auto(self, *, force: bool) -> None:
         desired = self._desired()

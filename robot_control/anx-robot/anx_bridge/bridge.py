@@ -219,12 +219,22 @@ def start_bridge(
         bridge.on_message(topic, payload)
 
     session = PahoSession(cfg, on_message)
+
+    def on_status(data: dict) -> None:
+        # Live activity from the asset node: camera = orange, live stream (no
+        # camera/control) = yellow, control keeps the connected blue.
+        if _status_lights is not None:
+            _status_lights.set_camera_active(bool(data.get("cameraActive")))
+            _status_lights.set_live_stream(bool(data.get("liveStream")))
+            _status_lights.set_control_active(bool(data.get("controlActive")))
+
     mqtt = MqttBridge(
         cfg,
         router,
         publish=session.publish,
         on_controller=on_controller,
         on_node_heartbeat=deadman.poke_node_heartbeat,
+        on_status=on_status,
     )
     holder["mqtt"] = mqtt
     _session = session

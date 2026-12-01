@@ -112,7 +112,7 @@ class _StatusBlinker(threading.Thread):
         while not self._stop.is_set():
             with self._lock:
                 color = self._color
-            if color not in ("red", "blue", "deep_blue"):
+            if color not in ("red", "blue", "deep_blue", "orange", "yellow"):
                 self._wake.wait(0.5)
                 self._wake.clear()
                 continue
@@ -121,6 +121,8 @@ class _StatusBlinker(threading.Thread):
                 "red": (255, 0, 0),
                 "blue": (0, 0, 255),
                 "deep_blue": (0, 0, 128),
+                "orange": (255, 165, 0),
+                "yellow": (255, 255, 0),
             }[color]
             self._paint(*on)
             if self._stop.wait(0.35):
@@ -662,7 +664,7 @@ class HardwareExecutor:
         logger.info("robot action police_off (no WS2812)")
 
     def set_status_blink(self, color: Optional[str]) -> None:
-        """Overlay status indicator: ``red`` / ``blue`` / ``deep_blue`` blink, or ``None`` to stop."""
+        """Overlay status indicator: ``red`` / ``blue`` / ``deep_blue`` / ``orange`` / ``yellow`` blink, or ``None`` to stop."""
         if not self._ws2812_ready:
             self._setup_lights()
         if self._ws2812 is not None:

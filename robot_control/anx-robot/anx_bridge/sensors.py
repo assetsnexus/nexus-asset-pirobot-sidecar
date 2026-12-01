@@ -204,13 +204,25 @@ class SensorSuite:
         """Reuse ``functions`` module globals after webServer imported successfully."""
         try:
             import functions as fuc_mod
-        except Exception:
+        except Exception as exc:
+            logger.warning("line sensors: vendor functions import failed: %s", exc)
+            self._reclaim_line()
             return False
         left = getattr(fuc_mod, "track_line_left", None)
         mid = getattr(fuc_mod, "track_line_middle", None)
         right = getattr(fuc_mod, "track_line_right", None)
         if left is None or mid is None or right is None:
-            return False
+            # Vendor setup did not claim the line GPIOs (e.g. it failed because
+            # the overlay still held them). Re-claim them ourselves so the
+            # telemetry keeps reporting instead of going silent.
+            logger.warning(
+                "line sensors: vendor globals missing (left=%s mid=%s right=%s); re-claiming",
+                left is not None,
+                mid is not None,
+                right is not None,
+            )
+            self._reclaim_line()
+            return self._line_left is not None
         self._line_left = left
         self._line_middle = mid
         self._line_right = right
@@ -218,6 +230,16 @@ class SensorSuite:
         self._init_attempted = True
         logger.info("line sensors adopted from vendor functions module")
         return True
+
+    def _reclaim_line(self) -> None:
+        """Re-open the overlay's own line GPIOs after a failed vendor adoption."""
+        self._line_released_for_vendor = False
+        self._init_attempted = False
+        self._setup_line()
+        if self._line_left is not None:
+            logger.info("line sensors re-claimed by the overlay")
+        else:
+            logger.warning("line sensors unavailable after vendor adoption failed")
 
     def ultrasonic_mm(self) -> Optional[float]:
         if self._ultrasonic_mm_fn is not None:

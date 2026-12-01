@@ -365,7 +365,13 @@ def _install_health(flask_app=None) -> None:
     @flask_app.before_request
     def _anx_auth_gate():
         path = request.path or ""
+        # Health, login/logout and the static overlay scripts are open: the
+        # scripts are code (not data) and must load even if a session is stale,
+        # otherwise the UI loses its customizations. The sensitive APIs
+        # (/anx/servos, /anx/power, /anx/servos/calibrate) stay gated.
         if path in ("/health", "/login", "/logout"):
+            return None
+        if path.startswith("/anx/") and path.endswith(".js"):
             return None
         if not session.get("anx_auth"):
             if _is_api_request():

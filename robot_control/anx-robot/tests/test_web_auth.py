@@ -61,6 +61,21 @@ def test_login_unlocks_the_ui(web_entry, monkeypatch):
     assert client.get("/anx/servos").status_code == 200
 
 
+def test_overlay_scripts_are_open_but_apis_are_gated(web_entry, monkeypatch):
+    monkeypatch.setenv("ROBOT_CONTROL_PASSWORD", "s3cret")
+    app = _fresh_app()
+    web_entry._install_health(flask_app=app)
+    client = app.test_client()
+    # Static overlay scripts are code, not data: they load without a session so
+    # the UI keeps its customizations even if the session is stale.
+    assert client.get("/anx/arm_sliders.js").status_code == 200
+    assert client.get("/anx/actions.js").status_code == 200
+    assert client.get("/anx/power_badge.js").status_code == 200
+    # Sensitive APIs stay gated.
+    assert client.get("/anx/servos").status_code == 401
+    assert client.post("/anx/servos/calibrate", json={}).status_code == 401
+
+
 def test_login_fails_closed_without_password(web_entry, monkeypatch):
     monkeypatch.delenv("ROBOT_CONTROL_PASSWORD", raising=False)
     app = _fresh_app()

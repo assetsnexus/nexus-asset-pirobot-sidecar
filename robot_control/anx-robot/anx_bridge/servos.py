@@ -34,27 +34,57 @@ _release_lock = threading.Lock()
 # Vendor `set_angle` builds a new adafruit `servo.Servo` on every call (several
 # I2C writes). At the 40 Hz slew rate that saturates the bus and makes slider
 # moves lag. Cache one Servo object per (ctrl, channel) and reuse it.
+#
+# The cache lives on the ctrl object itself so it dies with the ctrl. Keying a
+# module-level dict by ``id(ctrl)`` is unsafe: the vendor creates several
+# ServoCtrl instances and a garbage-collected one can have its ``id()`` reused
+# by a new ctrl, which would hand back a Servo bound to a stale PCA9685.
 _servo_obj_cache: dict[tuple[int, int], Any] = {}
+_servo_obj_refs: dict[int, Any] = {}  # pin ctrls used via the fallback path
 _servo_obj_lock = threading.Lock()
 
 
 def _cached_servo(ctrl: Any, channel: int) -> Any:
-    key = (id(ctrl), int(channel))
+    ch = int(channel)
+    cache = getattr(ctrl, "_anx_servo_cache", None)
+    if cache is None:
+        cache = {}
+        try:
+            setattr(ctrl, "_anx_servo_cache", cache)
+        except Exception:
+            cache = None
+    if cache is not None:
+        obj = cache.get(ch)
+        if obj is not None:
+            return obj
+        from adafruit_motor import servo as _servo_mod
+
+        obj = _servo_mod.Servo(
+            ctrl.pwm_servo.channels[ch],
+            min_pulse=500,
+            max_pulse=2400,
+            actuation_range=180,
+        )
+        cache[ch] = obj
+        return obj
+    # Fallback for objects that reject attributes: key by id but pin the ctrl
+    # so its id() cannot be recycled while the cache entry is live.
+    key = (id(ctrl), ch)
     with _servo_obj_lock:
         obj = _servo_obj_cache.get(key)
         if obj is not None:
             return obj
-    from adafruit_motor import servo as _servo_mod
+        from adafruit_motor import servo as _servo_mod
 
-    obj = _servo_mod.Servo(
-        ctrl.pwm_servo.channels[int(channel)],
-        min_pulse=500,
-        max_pulse=2400,
-        actuation_range=180,
-    )
-    with _servo_obj_lock:
+        obj = _servo_mod.Servo(
+            ctrl.pwm_servo.channels[ch],
+            min_pulse=500,
+            max_pulse=2400,
+            actuation_range=180,
+        )
         _servo_obj_cache[key] = obj
-    return obj
+        _servo_obj_refs[id(ctrl)] = ctrl
+        return obj
 
 
 def arm_rest_deg() -> int:
@@ -352,17 +382,29 @@ def install_vendor_move_init_patch() -> None:
     orig_set_angle = getattr(RPIservo.ServoCtrl, "set_angle", None)
 
     def move_init_safe(self, *args, **kwargs):
-        """Adeept original: drive every servo to initPos (90°) and hold.
+        """Do **not** drive servos at import; keep the vendor positions intact.
 
-        The overlay no longer rewrites the init/positions — the servo range and
-        init stay exactly as the base firmware ships them. A jammed shoulder is
-        handled by the stall guard (release + error).
+        Adeept's stock ``moveInit`` drives every channel to 90° and holds. On
+        this tank the shoulder's 90° is against the hull, so that slams the
+        servo on every start (the stall guard then trips and releases it).
+
+        We keep the vendor's range/init untouched (no offset) but skip the boot
+        write: servos stay limp until the user commands a position. The soft
+        state is seeded from ``initPos`` so the first slider move ramps from the
+        OEM pose rather than from an arbitrary value.
         """
         register_servo_ctrl(self)
         stop_all_wiggle()
-        if orig_move_init is not None:
-            orig_move_init(self)
-        logger.info("moveInit: Adeept original (initPos %s°)", rest)
+        try:
+            init_pos = list(getattr(self, "initPos", None) or [])
+            for ch, pwm in enumerate(init_pos):
+                sync_channel_soft_state(ch, int(pwm))
+        except Exception:
+            logger.debug("moveInit soft-state seed failed", exc_info=True)
+        logger.info(
+            "moveInit: skipped boot drive (servos limp until commanded; initPos %s°)",
+            rest,
+        )
 
     def single_servo_safe(self, ID, direcInput, speedSet):
         """Adeept original wiggle (no overlay offset)."""
@@ -398,5 +440,5 @@ def install_vendor_move_init_patch() -> None:
         RPIservo.ServoCtrl.set_angle = set_angle_safe  # type: ignore[method-assign]
     _move_init_patched = True
     logger.info(
-        "patched RPIservo.ServoCtrl (Adeept original positions; cached Servo objects)",
+        "patched RPIservo.ServoCtrl (Adeept positions, no boot drive; cached Servo objects)",
     )

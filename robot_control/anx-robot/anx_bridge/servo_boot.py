@@ -25,8 +25,14 @@ _generation = 0
 
 
 def boot_init_enabled() -> bool:
-    raw = os.environ.get("ANX_BOOT_INIT", "true").strip().lower()
-    return raw not in ("0", "false", "no", "off")
+    """Opt-in boot choreography (default **off**).
+
+    Driving every joint to its OEM mid on boot slams a shoulder whose 90° is
+    against the hull. The safe default is to leave servos limp until the user
+    commands a position; set ``ANX_BOOT_INIT=true`` to opt into the choreography.
+    """
+    raw = os.environ.get("ANX_BOOT_INIT", "false").strip().lower()
+    return raw in ("1", "true", "yes", "on")
 
 
 def boot_init_delay_s() -> float:

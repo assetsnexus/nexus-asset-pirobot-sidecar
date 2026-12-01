@@ -1062,3 +1062,108 @@ def test_lazy_camera_starts_on_demand_and_stops_when_idle():
     while time.time() < deadline and BaseCamera.thread is not None:
         time.sleep(0.01)
     assert BaseCamera.thread is None, "camera thread must stop after the idle window"
+
+
+def test_boot_init_default_off(monkeypatch):
+    """Boot choreography is opt-in; the default must not drive servos."""
+    import anx_bridge.servo_boot as boot
+
+    monkeypatch.delenv("ANX_BOOT_INIT", raising=False)
+    assert boot.boot_init_enabled() is False
+    monkeypatch.setenv("ANX_BOOT_INIT", "true")
+    assert boot.boot_init_enabled() is True
+    monkeypatch.setenv("ANX_BOOT_INIT", "0")
+    assert boot.boot_init_enabled() is False
+
+
+class _FakeVendorServoCtrl:
+    """Minimal stand-in for the vendor RPIservo.ServoCtrl."""
+
+    def __init__(self):
+        self.initPos = [90] * 8
+        self.nowPos = [90] * 8
+        self.lastPos = [90] * 8
+        self.goalPos = [90] * 8
+        self.bufferPos = [90.0] * 8
+        self.writes = []
+        self.paused = 0
+
+    def moveInit(self):
+        # Stock Adeept: drive every channel to initPos and hold.
+        for i in range(8):
+            self.set_angle(i, self.initPos[i])
+        self.pause()
+
+    def singleServo(self, ID, direcInput, speedSet):  # noqa: N803
+        pass
+
+    def setPWM(self, ID, PWM_input):  # noqa: N803
+        self.writes.append(("setPWM", int(ID), int(PWM_input)))
+
+    def set_angle(self, ID, angle):  # noqa: N803
+        self.writes.append(("set_angle", int(ID), int(angle)))
+
+    def pause(self):
+        self.paused += 1
+
+    def stopWiggle(self):
+        self.paused += 1
+
+
+def test_move_init_patch_does_not_drive_servos(monkeypatch):
+    """The import-time moveInit must not slam joints to 90° on boot."""
+    import types
+
+    import anx_bridge.servos as servos
+
+    fake_mod = types.ModuleType("RPIservo")
+    fake_mod.ServoCtrl = _FakeVendorServoCtrl
+    monkeypatch.setitem(sys.modules, "RPIservo", fake_mod)
+    monkeypatch.setattr(servos, "_move_init_patched", False)
+    servos._all_ctrls.clear()  # noqa: SLF001
+    servos._primary_ctrl = None  # noqa: SLF001
+
+    servos.install_vendor_move_init_patch()
+    ctrl = fake_mod.ServoCtrl()
+    ctrl.moveInit()
+
+    assert ctrl.writes == [], "moveInit must not write PWM on boot"
+    # Soft state is seeded from initPos so the first slider move ramps from OEM.
+    assert ctrl.nowPos == [90] * 8
+    assert ctrl.goalPos == [90] * 8
+
+
+def test_cached_servo_is_per_ctrl(monkeypatch):
+    """Servo objects are cached per ctrl (not by recycled id())."""
+    import types
+
+    import anx_bridge.servos as servos
+
+    class _FakeServo:
+        def __init__(self, channel, min_pulse, max_pulse, actuation_range):
+            self.channel = channel
+            self.angle = None
+
+    fake_servo_mod = types.ModuleType("adafruit_motor.servo")
+    fake_servo_mod.Servo = _FakeServo
+    fake_motor = types.ModuleType("adafruit_motor")
+    fake_motor.servo = fake_servo_mod
+    monkeypatch.setitem(sys.modules, "adafruit_motor", fake_motor)
+    monkeypatch.setitem(sys.modules, "adafruit_motor.servo", fake_servo_mod)
+
+    class _Ch:
+        pass
+
+    class _Ctrl:
+        def __init__(self):
+            self.pwm_servo = type("P", (), {"channels": [_Ch() for _ in range(8)]})()
+
+    a = _Ctrl()
+    b = _Ctrl()
+    a1 = servos._cached_servo(a, 0)
+    a2 = servos._cached_servo(a, 0)
+    b1 = servos._cached_servo(b, 0)
+    assert a1 is a2, "same ctrl/channel must reuse one Servo"
+    assert a1 is not b1, "different ctrls must not share a Servo"
+    assert a1.channel is a.pwm_servo.channels[0]
+    assert b1.channel is b.pwm_servo.channels[0]

@@ -23,11 +23,13 @@ _goals_ui: Dict[int, int] = {}  # commanded logical angle (slider / hold target)
 _actual_ui: Dict[int, int] = {}  # last applied logical angle from slewer
 _apply_wired = False
 
-# Shoulder hold nudge (° per button repeat). Vendor wiggle is patched away.
+# Shoulder hold nudge (° per button repeat). The slider path is a pure 1:1
+# pass-through to the vendor firmware; only the hold buttons nudge, to avoid
+# slamming the shoulder into a mechanical stop while a button is held.
 _SHOULDER_STEP = 5
 
-# Hold-to-move → (channel, toward_high_ui). Shoulder is special-cased in
-# hold_servo_action (armUp → rest/upright PWM 0, armDown → capped forward).
+# Hold-to-move → (channel, toward_high_ui). Shoulder is handled separately in
+# hold_servo_action (armUp → toward 0°, armDown → toward 180°) as small nudges.
 _HOLD_HIGH: Dict[str, tuple[int, bool]] = {
     "handUp": (1, False),  # vendor singleServo(1, -1)
     "handDown": (1, True),
@@ -210,9 +212,9 @@ def _shoulder_current_ui() -> int:
 def hold_servo_action(action: str) -> bool:
     """Map armUp/armDown/… to a slew goal.
 
-    Shoulder uses small nudges (not endstop slams). PWM 0 = upright; higher =
-    forward. Vendor ``singleServo(0, +1)`` increases PWM (= fold) — ArmUp label
-    must decrease PWM toward 0.
+    The absolute slider path (``servoSet`` / ``/anx/servos``) is a 1:1
+    pass-through to the vendor firmware. Only these hold buttons nudge, so a
+    held button cannot slam a joint into a mechanical stop.
     """
     if action == "armUp":
         set_servo_angle(0, _shoulder_current_ui() - _SHOULDER_STEP)
@@ -227,19 +229,6 @@ def hold_servo_action(action: str) -> bool:
     lim = servo_limit(channel)
     target = lim.max_deg if toward_high else lim.min_deg
     set_servo_angle(channel, target)
-    return True
-
-
-def nudge_servo_from_vendor(channel: int, direc_input: int) -> bool:
-    """Handle patched ``singleServo`` — shoulder only; invert vendor ± vs label."""
-    if int(channel) != 0:
-        return False
-    # Vendor armUp uses direc=+1 (increase PWM). On this horn that folds down.
-    # Treat +1 as fold (armDown) and -1 as raise (armUp).
-    if int(direc_input) >= 0:
-        set_servo_angle(0, _shoulder_current_ui() + _SHOULDER_STEP)
-    else:
-        set_servo_angle(0, _shoulder_current_ui() - _SHOULDER_STEP)
     return True
 
 

@@ -140,7 +140,8 @@
       '<button type="button" class="release-btn">Release</button>' +
       '</div>';
     html +=
-      '<div class="hint">Shoulder: 0° = upright, higher = forward (capped before stall). Other joints use mechanical limits.</div>';
+      '<div class="hint">Absolute angles, 0–180° (Adeept original range, no overlay offset). ' +
+      'The shoulder is limp until you move it; a jam trips the stall guard and releases all servos.</div>';
     body.innerHTML = html;
     body.querySelectorAll("input[type=range]").forEach(function (input) {
       input.disabled = !!state.error;

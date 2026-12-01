@@ -120,6 +120,53 @@ def test_release_endpoint_is_gated_and_works(web_entry, monkeypatch):
     assert r.get_json()["ok"] is True
 
 
+def test_servo_stall_guard_latches_and_resets():
+    from anx_bridge.servo_stall import ServoStallGuard
+
+    g = ServoStallGuard(threshold_a=2.0, hold_s=0.0, cooldown_s=0.0)
+    assert not g.observe(1.0, True)
+    assert g.observe(3.0, True)  # hold_s=0 -> immediate trip
+    assert g.is_latched()
+    assert g.error()["code"] == "servo_stall"
+    g.reset()
+    assert not g.is_latched()
+
+
+def test_servo_stall_requires_armed():
+    from anx_bridge.servo_stall import ServoStallGuard
+
+    g = ServoStallGuard(threshold_a=2.0, hold_s=0.0, cooldown_s=0.0)
+    assert not g.observe(3.0, False)  # not armed -> no stall
+    assert not g.is_latched()
+
+
+def test_servos_api_blocks_control_while_stalled(web_entry, monkeypatch):
+    monkeypatch.setenv("ROBOT_CONTROL_PASSWORD", "s3cret")
+    from anx_bridge.servo_stall import get_stall_guard
+
+    guard = get_stall_guard()
+    guard.reset()
+    guard.hold_s = 0.0
+    guard.cooldown_s = 0.0
+    try:
+        guard.observe(99.0, True)
+        assert guard.is_latched()
+
+        app = _fresh_app()
+        web_entry._install_health(flask_app=app)
+        client = app.test_client()
+        client.post("/login", data={"username": "admin", "password": "s3cret"})
+
+        body = client.get("/anx/servos").get_json()
+        assert body["error"]["code"] == "servo_stall"
+        # Physical control is blocked until reset.
+        assert client.post("/anx/servos", json={"channel": 0, "deg": 10}).status_code == 409
+        assert client.post("/anx/servos/reset", json={}).status_code == 200
+        assert client.get("/anx/servos").get_json()["error"] is None
+    finally:
+        guard.reset()
+
+
 def test_session_cookie_ok(web_entry, monkeypatch):
     monkeypatch.setenv("ROBOT_CONTROL_PASSWORD", "s3cret")
     from flask.sessions import SecureCookieSessionInterface

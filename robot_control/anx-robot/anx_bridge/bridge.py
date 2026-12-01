@@ -21,7 +21,8 @@ from .hardware import HardwareExecutor
 from .idle_police import StatusLightsController
 from .mqtt_bridge import MqttBridge
 from .mqtt_client import PahoSession
-from .servos import ensure_servos_armed, release_servos
+from .servos import ensure_servos_armed, release_servos, servos_armed
+from .servo_stall import get_stall_guard
 from .telemetry import build_telemetry
 
 logger = logging.getLogger(__name__)
@@ -272,6 +273,18 @@ def start_bridge(
                     body = sample(source, deadman.trips)
                 else:
                     body = build_telemetry(control_source=source, deadman_trips=deadman.trips)
+                # Servo stall guard: a sustained pack-current surge while the
+                # servos are armed means a locked/jammed servo. Release torque
+                # and latch an error instead of cooking the servo.
+                try:
+                    if get_stall_guard().observe(body.get("battery_current_a"), servos_armed()):
+                        release_servos()
+                        try:
+                            router.all_stop()
+                        except Exception:
+                            logger.debug("all_stop after stall failed", exc_info=True)
+                except Exception:
+                    logger.debug("servo stall guard failed", exc_info=True)
                 mqtt.publish_telemetry(body)
         mqtt.publish_availability(False)
         session.stop()

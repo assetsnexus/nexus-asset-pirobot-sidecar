@@ -418,10 +418,18 @@ def _install_servo_api(flask_app) -> None:
 
     @flask_app.route("/anx/servos", methods=["GET"])
     def anx_servos_get():
-        return jsonify({"ok": True, "servos": describe_servos()}), 200
+        from anx_bridge.servo_stall import servo_stall_error
+
+        return jsonify({"ok": True, "servos": describe_servos(), "error": servo_stall_error()}), 200
 
     @flask_app.route("/anx/servos", methods=["POST"])
     def anx_servos_post():
+        from anx_bridge.servo_stall import servo_stall_error
+
+        err = servo_stall_error()
+        if err:
+            # A latched stall blocks physical control until the operator resets.
+            return jsonify({"ok": False, "code": err.get("code"), "error": err.get("message")}), 409
         try:
             from anx_bridge import note_ui_control
 
@@ -441,6 +449,18 @@ def _install_servo_api(flask_app) -> None:
             return jsonify({"ok": False, "error": str(exc)}), 400
         except Exception as exc:
             _log.exception("anx/servos set failed")
+            return jsonify({"ok": False, "error": str(exc)}), 500
+
+    @flask_app.route("/anx/servos/reset", methods=["POST"])
+    def anx_servos_reset():
+        """Clear a latched servo-stall error so control can be re-enabled."""
+        try:
+            from anx_bridge.servo_stall import get_stall_guard
+
+            get_stall_guard().reset()
+            return jsonify({"ok": True, "error": None, "servos": describe_servos()}), 200
+        except Exception as exc:
+            _log.exception("anx/servos/reset failed")
             return jsonify({"ok": False, "error": str(exc)}), 500
 
     @flask_app.route("/anx/servos/calibrate", methods=["POST"])

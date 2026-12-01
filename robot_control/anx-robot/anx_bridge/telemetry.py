@@ -32,6 +32,8 @@ def build_telemetry(
         "battery_percent": sensors.get("battery_percent"),
         "battery_current_a": sensors.get("battery_current_a"),
         "battery_power_w": sensors.get("battery_power_w"),
+        "safety_stalled": bool(state.get("safety_stalled", False)),
+        "safety_error": state.get("safety_error"),
         "ultrasonic_distance_cm": ultra_cm,
         "ultrasonic_mm": ultra_mm,
         "distance_mm": sensors.get("distance_mm", ultra_mm),

@@ -1,7 +1,7 @@
 /* anx-arm-sliders — expandable absolute servo sliders under Arm Control buttons. */
 (function () {
   var MARKER = "anx-arm-sliders";
-  var state = { servos: [], timer: null, busy: false, open: false };
+  var state = { servos: [], timer: null, busy: false, open: false, error: null };
 
   try {
     state.open = sessionStorage.getItem(MARKER + "-open") === "1";
@@ -32,7 +32,15 @@
       "#" + MARKER + " input[type=range]{width:100%;accent-color:#7dcea0}" +
       "#" + MARKER + " .deg{font-variant-numeric:tabular-nums;text-align:right;opacity:.95}" +
       "#" + MARKER + " .hint{opacity:.65;font-size:11px;margin-top:8px}" +
-      "#" + MARKER + " .err{color:#e74c3c;font-size:11px;margin-top:6px}";
+      "#" + MARKER + " .err{color:#e74c3c;font-size:11px;margin-top:6px}" +
+      "#" + MARKER + " .err.stall{background:rgba(231,76,60,.15);border:1px solid #e74c3c;" +
+      "border-radius:6px;padding:8px;color:#ffb3ab;font-size:12px;margin-bottom:8px}" +
+      "#" + MARKER + " .reset-btn{margin-left:8px;padding:3px 8px;border:1px solid #e74c3c;" +
+      "border-radius:4px;background:#2a1a1a;color:#ffb3ab;font:inherit;cursor:pointer}" +
+      "#" + MARKER + " .row-actions{display:flex;gap:8px;margin-top:10px}" +
+      "#" + MARKER + " .row-actions button{flex:1;padding:7px 10px;border:1px solid #3a4656;" +
+      "border-radius:6px;background:#1d2632;color:#e8e8e8;font:inherit;font-weight:600;cursor:pointer}" +
+      "#" + MARKER + " .row-actions button:hover{border-color:#51bcda;background:#22303f}";
     document.head.appendChild(s);
   }
 
@@ -112,6 +120,12 @@
       return;
     }
     var html = "";
+    if (state.error) {
+      html +=
+        '<div class="err stall">' +
+        (state.error.message || "Servo stall") +
+        ' <button type="button" class="reset-btn">Reset</button></div>';
+    }
     state.servos.forEach(function (s) {
       html +=
         '<div class="row" data-ch="' + s.channel + '">' +
@@ -121,12 +135,71 @@
         '<span class="deg">' + s.deg + "°</span></div>";
     });
     html +=
+      '<div class="row-actions">' +
+      '<button type="button" class="center-btn">Center all</button>' +
+      '<button type="button" class="release-btn">Release</button>' +
+      '</div>';
+    html +=
       '<div class="hint">Shoulder: 0° = upright, higher = forward (capped before stall). Other joints use mechanical limits.</div>';
     body.innerHTML = html;
     body.querySelectorAll("input[type=range]").forEach(function (input) {
+      input.disabled = !!state.error;
       input.addEventListener("input", onSlide);
       input.addEventListener("change", onSlide);
     });
+    var reset = body.querySelector(".reset-btn");
+    if (reset) reset.addEventListener("click", resetStall);
+    var center = body.querySelector(".center-btn");
+    if (center) center.addEventListener("click", centerAll);
+    var release = body.querySelector(".release-btn");
+    if (release) release.addEventListener("click", releaseAll);
+  }
+
+  function centerAll() {
+    var positions = {};
+    state.servos.forEach(function (s) {
+      positions[s.channel] = s.rest != null ? s.rest : s.deg;
+    });
+    postPositions(positions, "Centered");
+  }
+
+  function releaseAll() {
+    fetch("/anx/servos/release", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      cache: "no-store",
+    })
+      .then(function (r) {
+        return r.json().then(function (body) {
+          if (!r.ok || body.ok === false) throw new Error(body.error || "http " + r.status);
+          refresh();
+        });
+      })
+      .catch(function (err) {
+        console.warn("anx arm slider release:", err);
+      });
+  }
+
+  function postPositions(positions, label) {
+    fetch("/anx/servos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ positions: positions }),
+      cache: "no-store",
+    })
+      .then(function (r) {
+        return r.json().then(function (body) {
+          if (!r.ok || body.ok === false) throw new Error(body.error || "http " + r.status);
+          if (body.servos) {
+            state.servos = body.servos;
+            renderRows();
+          }
+        });
+      })
+      .catch(function (err) {
+        console.warn("anx arm slider " + label + ":", err);
+      });
   }
 
   function onSlide(ev) {
@@ -180,6 +253,25 @@
       });
   }
 
+  function resetStall() {
+    fetch("/anx/servos/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      cache: "no-store",
+    })
+      .then(function (r) {
+        return r.json().then(function (body) {
+          if (!r.ok || body.ok === false) throw new Error(body.error || "http " + r.status);
+          state.error = null;
+          refresh();
+        });
+      })
+      .catch(function (err) {
+        console.warn("anx arm slider reset:", err);
+      });
+  }
+
   function refresh() {
     return fetch("/anx/servos", { cache: "no-store" })
       .then(function (r) {
@@ -187,6 +279,7 @@
       })
       .then(function (body) {
         state.servos = body.servos || [];
+        state.error = body.error || null;
         renderRows();
       })
       .catch(function (err) {

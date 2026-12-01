@@ -778,6 +778,18 @@ def build_sample_fn(executor: Optional[HardwareExecutor] = None):
         except Exception:
             pass
 
+        # Servo stall error (latched by the stall guard) → telemetry so the
+        # asset/blueprint can surface the error code and gate control.
+        try:
+            from .servo_stall import servo_stall_error
+
+            err = servo_stall_error()
+            if err:
+                state["safety_stalled"] = True
+                state["safety_error"] = err.get("code")
+        except Exception:
+            pass
+
         return build_telemetry(
             control_source=control_source,
             deadman_trips=deadman_trips,

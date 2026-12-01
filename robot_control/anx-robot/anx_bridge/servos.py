@@ -30,6 +30,30 @@ _all_ctrls: List[Any] = []
 _hooks_installed = False
 _move_init_patched = False
 _release_lock = threading.Lock()
+# Vendor `set_angle` builds a new adafruit `servo.Servo` on every call (several
+# I2C writes). At the 40 Hz slew rate that saturates the bus and makes slider
+# moves lag. Cache one Servo object per (ctrl, channel) and reuse it.
+_servo_obj_cache: dict[tuple[int, int], Any] = {}
+_servo_obj_lock = threading.Lock()
+
+
+def _cached_servo(ctrl: Any, channel: int) -> Any:
+    key = (id(ctrl), int(channel))
+    with _servo_obj_lock:
+        obj = _servo_obj_cache.get(key)
+        if obj is not None:
+            return obj
+    from adafruit_motor import servo as _servo_mod
+
+    obj = _servo_mod.Servo(
+        ctrl.pwm_servo.channels[int(channel)],
+        min_pulse=500,
+        max_pulse=2400,
+        actuation_range=180,
+    )
+    with _servo_obj_lock:
+        _servo_obj_cache[key] = obj
+    return obj
 
 
 def arm_rest_deg() -> int:
@@ -436,8 +460,12 @@ def install_vendor_move_init_patch() -> None:
             except Exception:
                 angle = max(0, min(35, angle))
             apply_shoulder_endstops(self)
-        if orig_set_angle is not None:
-            orig_set_angle(self, ID, angle)
+        # Reuse the cached Servo object (the vendor builds a new one per call).
+        try:
+            _cached_servo(self, int(ID)).angle = angle
+        except Exception:
+            if orig_set_angle is not None:
+                orig_set_angle(self, ID, angle)
         sync_channel_soft_state(int(ID), angle)
 
     RPIservo.ServoCtrl.moveInit = move_init_safe  # type: ignore[method-assign]

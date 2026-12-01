@@ -39,6 +39,10 @@ services:
       - ANX_CONTROL_SOURCE=${ANX_CONTROL_SOURCE:-auto}
       - ANX_DEADMAN_MS=${ANX_DEADMAN_MS:-500}
       - ANX_ARM_REST_DEG=${ANX_ARM_REST_DEG:-0}
+      # The asset node owns the CSI camera for its native stream. Keep this
+      # sidecar off the camera so libcamera does not fail with
+      # "Device or resource busy"; set to auto to let the UI own it instead.
+      - ANX_ROBOT_CAMERA=${ANX_ROBOT_CAMERA:-off}
       - ANX_IDLE_POLICE=${ANX_IDLE_POLICE:-true}
       - ANX_IDLE_POLICE_MS=${ANX_IDLE_POLICE_MS:-3000}
       - ANX_TOPIC_PREFIX=${ANX_TOPIC_PREFIX:-rasptank}

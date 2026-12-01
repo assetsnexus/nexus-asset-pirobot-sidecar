@@ -150,6 +150,17 @@ def _placeholder_frames():
         time.sleep(0.05)
 
 
+def _camera_disabled() -> bool:
+    """ANX_ROBOT_CAMERA=off → the sidecar never opens the CSI camera.
+
+    The asset node owns the camera for its native stream; a second consumer
+    (this Adeept UI) opening it fails with "Device or resource busy". Set
+    ANX_ROBOT_CAMERA=off to serve a placeholder instead.
+    """
+    raw = os.environ.get("ANX_ROBOT_CAMERA", "auto").strip().lower()
+    return raw in ("0", "false", "no", "off", "disabled", "none")
+
+
 def _install_camera_frames_guard() -> None:
     """Wrap vendor Camera.frames before app.py constructs Camera().
 
@@ -166,6 +177,13 @@ def _install_camera_frames_guard() -> None:
 
     @staticmethod
     def frames():
+        if _camera_disabled():
+            _log.info(
+                "ANX_ROBOT_CAMERA=off — serving placeholder video "
+                "(the asset node owns the CSI camera)"
+            )
+            yield from _placeholder_frames()
+            return
         try:
             from picamera2 import Picamera2
 
@@ -182,7 +200,16 @@ def _install_camera_frames_guard() -> None:
             yield from _placeholder_frames()
             return
         _log.info("libcamera cameras: %s", infos)
-        yield from real_frames()
+        try:
+            yield from real_frames()
+        except Exception as exc:
+            # The asset node may hold the camera (primary consumer). Do not
+            # crash the UI stream; serve a placeholder until it is released.
+            _log.warning(
+                "camera open failed (%s) — the asset node may own it; serving placeholder",
+                exc,
+            )
+            yield from _placeholder_frames()
 
     cov.Camera.frames = frames
 

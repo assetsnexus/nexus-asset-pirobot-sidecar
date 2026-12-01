@@ -107,6 +107,33 @@ def test_ws_handshake_ok(web_entry, monkeypatch):
     assert not web_entry._ws_handshake_ok("/?password=nope", {}, ser, "s3cret")
 
 
+def test_telemetry_includes_battery_current_and_power():
+    from anx_bridge.telemetry import build_telemetry
+
+    body = build_telemetry(
+        control_source="mqtt",
+        deadman_trips=0,
+        sensors={
+            "battery_voltage_v": 7.4,
+            "battery_percent": 50,
+            "battery_current_a": 1.2,
+            "battery_power_w": 8.9,
+        },
+        state={
+            "speed_mps": 0.3,
+            "distance_m": 1.5,
+            "speed_setting": 60,
+            "drive_direction": "forward",
+        },
+    )
+    assert body["battery_current_a"] == 1.2
+    assert body["battery_power_w"] == 8.9
+    assert body["speed_mps"] == 0.3
+    assert body["distance_m"] == 1.5
+    assert body["speed_setting"] == 60
+    assert body["drive_direction"] == "forward"
+
+
 def test_calibration_degrees_default_and_override(monkeypatch):
     from anx_bridge import servo_positions as sp
 

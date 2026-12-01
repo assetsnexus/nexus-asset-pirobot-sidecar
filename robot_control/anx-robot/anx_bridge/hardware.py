@@ -766,6 +766,18 @@ def build_sample_fn(executor: Optional[HardwareExecutor] = None):
         else:
             state = {"odometry_source": "open_loop_pwm"}
 
+        # Battery current / power come from the power-sense estimator (sag model).
+        # Reuse the 5 Hz sampler when it is running; otherwise sample once.
+        try:
+            from .power_sense import last_sample, sample_power
+
+            ps = last_sample() or sample_power()
+            if ps is not None:
+                sensors["battery_current_a"] = ps.current_a_est
+                sensors["battery_power_w"] = ps.power_w_est
+        except Exception:
+            pass
+
         return build_telemetry(
             control_source=control_source,
             deadman_trips=deadman_trips,

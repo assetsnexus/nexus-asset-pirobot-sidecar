@@ -30,6 +30,8 @@ def build_telemetry(
         "swap_percent": host.get("swap_percent"),
         "battery_voltage_v": sensors.get("battery_voltage_v"),
         "battery_percent": sensors.get("battery_percent"),
+        "battery_current_a": sensors.get("battery_current_a"),
+        "battery_power_w": sensors.get("battery_power_w"),
         "ultrasonic_distance_cm": ultra_cm,
         "ultrasonic_mm": ultra_mm,
         "distance_mm": sensors.get("distance_mm", ultra_mm),

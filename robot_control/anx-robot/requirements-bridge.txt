@@ -17,6 +17,10 @@ adafruit-circuitpython-motor
 adafruit-circuitpython-ads7830
 gpiozero
 lgpio
+# adafruit-blinka on a Pi 5 imports the Python `gpiod` module for board/digitalio;
+# without it move.py / camera_opencv / battery ADC fail to import and the vendor
+# control WebSocket never starts (so the status LEDs stay disconnected).
+gpiod>=2.2.2,<3
 # Vendor robotLight.RobotWS2812 (Pi ≤4 PWM path). HAT V3.1 prefers SPI (spidev).
 rpi_ws281x>=5.0
 spidev>=3.5

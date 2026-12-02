@@ -237,8 +237,11 @@ def start_bridge(
 
     def on_status(data: dict) -> None:
         # Live activity from the asset node: camera = orange, live stream (no
-        # camera/control) = yellow, control keeps the connected blue.
+        # camera/control) = yellow, control keeps the connected blue. The status
+        # frame also proves the node is up; `connectivity` distinguishes
+        # "node up but offline" from "node down" (no frame at all).
         if _status_lights is not None:
+            _status_lights.set_node_status(data.get("connectivity"))
             _status_lights.set_camera_active(bool(data.get("cameraActive")))
             _status_lights.set_live_stream(bool(data.get("liveStream")))
             _status_lights.set_control_active(bool(data.get("controlActive")))

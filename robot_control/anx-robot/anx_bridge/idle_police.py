@@ -21,6 +21,10 @@ MODE_DEEP_BLUE = "deep_blue"
 MODE_ORANGE = "orange"
 # A live stream (metrics/stream) is active but no camera/control.
 MODE_YELLOW = "yellow"
+# Asset node is up but offline (no internet / registry heartbeat).
+MODE_OFFLINE = "red"
+# Asset node is down (no status frame at all).
+MODE_NODE_DOWN = "purple"
 
 
 class StatusLightsController:
@@ -33,6 +37,7 @@ class StatusLightsController:
         idle_ms: int = 3000,
         enabled: bool = True,
         clock: Optional[Any] = None,
+        node_timeout_ms: int = 5000,
     ):
         self._hw = hardware
         self._idle_s = max(0.2, idle_ms / 1000.0)
@@ -46,6 +51,12 @@ class StatusLightsController:
         self._camera_active = False
         self._live_stream = False
         self._control_active = False
+        # Asset-node liveness: a status frame arrives every second while the
+        # node is up. No frame for `node_timeout_s` means the container is down.
+        self._node_timeout_s = max(1.0, node_timeout_ms / 1000.0)
+        self._started_at = self._clock()
+        self._last_node_status: Optional[float] = None
+        self._node_offline = False
 
     @property
     def ws_connected(self) -> bool:
@@ -104,6 +115,25 @@ class StatusLightsController:
         if not self._manual:
             self._apply_auto(force=True)
 
+    def set_node_status(self, connectivity: Optional[str]) -> None:
+        """The asset node published a status frame (it is up).
+
+        ``connectivity`` is the node's internet/registry state
+        (``online`` / ``degraded`` / ``offline`` / …). ``offline`` shows a
+        distinct colour so "node up but no uplink" is not confused with
+        "node down".
+        """
+        if not self._enabled:
+            return
+        self._last_node_status = self._clock()
+        self._node_offline = str(connectivity or "").strip().lower() == "offline"
+        if not self._manual:
+            self._apply_auto(force=True)
+
+    def _node_down(self, now: float) -> bool:
+        ref = self._last_node_status if self._last_node_status is not None else self._started_at
+        return (now - ref) > self._node_timeout_s
+
     def note_light_override(self) -> None:
         """Any explicit light command (police / police_off / …)."""
         if not self._enabled:
@@ -130,10 +160,17 @@ class StatusLightsController:
                 self._apply_auto(force=True)
             return
         # Always keep unpaired=red / paired=blue applied (do not wait for idle).
-        desired = self._desired()
+        desired = self._desired(now)
         self._apply_auto(force=self._applied != desired)
 
-    def _desired(self) -> str:
+    def _desired(self, now: Optional[float] = None) -> str:
+        now = self._clock() if now is None else now
+        # Node down (no status frame) is the strongest signal: purple.
+        if self._node_down(now):
+            return MODE_NODE_DOWN
+        # Node up but offline (no internet/registry): red.
+        if self._node_offline:
+            return MODE_OFFLINE
         # Disconnected = deep blue (calm). Connected: camera = orange, a live
         # stream with no camera/control = yellow, otherwise blue.
         if not self._ws_connected:

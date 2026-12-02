@@ -702,6 +702,39 @@ def test_status_lights_camera_orange_live_yellow():
     assert hw.colors[-1] == "deep_blue"
 
 
+def test_status_lights_purple_when_node_down_red_when_offline():
+    from anx_bridge.idle_police import StatusLightsController
+
+    class _Hw:
+        def __init__(self):
+            self.colors = []
+
+        def set_status_blink(self, color):
+            self.colors.append(color)
+
+    clock = {"t": 0.0}
+    hw = _Hw()
+    lights = StatusLightsController(
+        hw, idle_ms=1000, clock=lambda: clock["t"], node_timeout_ms=3000
+    )
+    lights.set_ws_connected(True)
+    assert hw.colors[-1] == "blue"
+    # No status frame for longer than the timeout → node down → purple.
+    clock["t"] = 3.5
+    lights.tick()
+    assert hw.colors[-1] == "purple"
+    # Node is back but reports offline (no internet/registry) → red.
+    lights.set_node_status("offline")
+    assert hw.colors[-1] == "red"
+    # Node online again → normal connected blue.
+    lights.set_node_status("online")
+    assert hw.colors[-1] == "blue"
+    # Node stops reporting again → purple.
+    clock["t"] = 7.0
+    lights.tick()
+    assert hw.colors[-1] == "purple"
+
+
 def test_idle_police_turns_on_after_quiet():
     # Compat: IdlePoliceIndicator alias still constructs StatusLightsController.
     from anx_bridge.idle_police import IdlePoliceIndicator

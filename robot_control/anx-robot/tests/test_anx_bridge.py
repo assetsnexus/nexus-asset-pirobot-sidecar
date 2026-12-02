@@ -458,6 +458,10 @@ def test_paho_session_sets_tls(tmp_path):
     # Subscriptions are issued on connect (paho drops a pre-connect subscribe).
     fake.on_connect(fake, None, None, 0)
     assert any(topic.endswith("/cmd") for topic in fake.subs)
+    # The node's live-activity status drives the status LEDs; the heartbeat
+    # suppresses the quiet-input deadman. Both must be subscribed on connect.
+    assert any(topic.endswith("/status") for topic in fake.subs)
+    assert any(topic.endswith("/node_heartbeat") for topic in fake.subs)
 
 
 def test_controller_message_drives_router():

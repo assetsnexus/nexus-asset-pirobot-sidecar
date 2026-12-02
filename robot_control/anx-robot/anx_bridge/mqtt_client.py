@@ -64,6 +64,9 @@ class PahoSession:
             f"{self.config.topic_prefix}/cmd",
             f"{self.config.topic_prefix}/controller/+",
             f"{self.config.topic_prefix}/node_heartbeat",
+            # Node live-activity status (camera / live stream / control) drives the
+            # status LEDs. Without this subscription the lights stay blue forever.
+            f"{self.config.topic_prefix}/status",
         ):
             client.subscribe(topic)
         logger.info(

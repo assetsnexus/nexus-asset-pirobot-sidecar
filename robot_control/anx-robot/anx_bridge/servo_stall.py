@@ -23,7 +23,7 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 _DEFAULT_THRESHOLD_A = 2.5
-_DEFAULT_HOLD_S = 1.5
+_DEFAULT_HOLD_S = 3.0
 _DEFAULT_COOLDOWN_S = 3.0
 # After a latch, clear automatically once the pack current has stayed below the
 # threshold this long. A transient surge (a brief jam) must not block control

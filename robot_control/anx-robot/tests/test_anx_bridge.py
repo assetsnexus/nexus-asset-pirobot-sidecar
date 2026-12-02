@@ -110,6 +110,31 @@ def test_deadman_node_heartbeat_suppresses_quiet_trip():
     assert d.trips == 1
 
 
+def test_servo_release_guard_grace_and_cancel():
+    from anx_bridge.servo_release import ServoReleaseGuard
+
+    g = ServoReleaseGuard(30.0)
+    g.note_trip(100.0)
+    assert g.pending is True
+    assert g.due(120.0) is False  # still inside the grace window
+    assert g.due(130.0) is True  # released
+    assert g.due(131.0) is False  # already released
+    # A reconnect cancels a pending release.
+    g.note_trip(200.0)
+    g.note_alive()
+    assert g.pending is False
+    assert g.due(300.0) is False
+
+
+def test_control_session_ended_only_on_true_to_false_edge():
+    from anx_bridge.servo_release import control_session_ended
+
+    assert control_session_ended(True, False) is True
+    assert control_session_ended(False, False) is False
+    assert control_session_ended(False, True) is False
+    assert control_session_ended(True, True) is False
+
+
 def test_telemetry_shape():
     body = build_telemetry(
         control_source="mqtt",

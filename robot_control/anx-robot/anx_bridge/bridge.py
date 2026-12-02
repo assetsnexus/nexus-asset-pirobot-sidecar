@@ -294,11 +294,14 @@ def start_bridge(
             tripped = deadman.tick()
             now = time.monotonic()
             if tripped:
-                # Motion is already stopped by the deadman. Release the servos
-                # after a grace period so a quick reconnect keeps them armed; if
-                # the node does not come back they go limp (no torque, no cooking
-                # a stalled servo).
-                servo_release.note_trip(now)
+                # Motion is already stopped by the deadman. Only a node-owned
+                # control session schedules a servo release: the Python UI keeps
+                # the servos armed until its WS disconnects (that path releases
+                # them directly). Release after a grace period so a quick
+                # reconnect keeps them armed; if the node does not come back they
+                # go limp (no torque, no cooking a stalled servo).
+                if deadman.had_node_heartbeat:
+                    servo_release.note_trip(now)
             elif not deadman.tripped:
                 # A heartbeat / fresh input cleared the trip; cancel the release.
                 servo_release.note_alive()

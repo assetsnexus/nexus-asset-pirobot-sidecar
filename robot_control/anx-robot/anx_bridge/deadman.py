@@ -47,6 +47,11 @@ class Deadman:
         self._had_node_heartbeat = True
         self.tripped = False
 
+    @property
+    def had_node_heartbeat(self) -> bool:
+        """True once the asset node has been seen (it owns the control session)."""
+        return self._had_node_heartbeat
+
     def set_timed_motion_active(self, active: bool) -> None:
         """Timed drive/sequence owns motion; do not let quiet MQTT cut it short."""
         self.timed_motion_active = bool(active)

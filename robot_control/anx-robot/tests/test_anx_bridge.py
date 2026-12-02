@@ -108,6 +108,15 @@ def test_deadman_node_heartbeat_suppresses_quiet_trip():
     # Heartbeat stale → failsafe stop.
     assert d.tick(now=d.last_node_heartbeat + 3.0)
     assert d.trips == 1
+    assert d.had_node_heartbeat is True
+
+
+def test_deadman_had_node_heartbeat_flag():
+    r = CommandRouter()
+    d = Deadman(r, 500)
+    assert d.had_node_heartbeat is False
+    d.poke_node_heartbeat()
+    assert d.had_node_heartbeat is True
 
 
 def test_servo_release_guard_grace_and_cancel():

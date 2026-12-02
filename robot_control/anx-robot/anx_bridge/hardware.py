@@ -424,6 +424,8 @@ class HardwareExecutor:
         self._last_odom_t = now
 
     def __call__(self, action: str, value: Any = None, steps: Any = None) -> None:
+        if _simulate_enabled():
+            logger.info("SIM control: action=%s value=%s steps=%s", action, value, steps)
         # A Nexus remote-control session reaches the sidecar as MQTT actions.
         # The first real (non-stop) action arms physical control: drive the
         # servos to the OEM init pose, then stream live values. Failsafe stops
@@ -705,16 +707,27 @@ class HardwareExecutor:
         self.set_status_blink("red" if active else None)
 
     def _sample_hardware_servos(self) -> None:
-        """When the HAT is live, range slots track nowPos instead of dry-run nudges."""
-        if self._sc is None:
-            return
-        pos = getattr(self._sc, "nowPos", None)
-        if pos is None:
-            return
+        """Servo range slots track the live servo positions.
+
+        With a HAT, use the vendor ``nowPos``. Without one (local pseudo-robot),
+        use the overlay's commanded angles so the joint metrics and the 3D twin
+        still follow the sliders/controls instead of staying empty.
+        """
         ids = (SERVO_ARM, SERVO_HAND, SERVO_LOOK, SERVO_GRAB, SERVO_CAMERA)
+        pos = None
+        if self._sc is not None:
+            pos = getattr(self._sc, "nowPos", None)
+        if pos is None:
+            try:
+                from .servo_positions import current_angles
+
+                angles = current_angles()
+                pos = [angles.get(i) for i in range(len(ids))]
+            except Exception:
+                return
         for i, metric_id in enumerate(ids):
-            if i >= len(pos):
-                break
+            if i >= len(pos) or pos[i] is None:
+                continue
             try:
                 self._metrics.set_number(metric_id, float(pos[i]))
             except (TypeError, ValueError):
@@ -753,6 +766,42 @@ class HardwareExecutor:
         }
         state.update(published)
         return state
+
+
+def _simulate_enabled() -> bool:
+    """ANX_SIMULATE=1 → generate plausible telemetry (no hardware needed)."""
+    raw = os.environ.get("ANX_SIMULATE", "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def _simulated_sensors() -> dict:
+    """Plausible random sensor values for local testing.
+
+    Servo angles are NOT simulated here — they come from the real servo
+    positions (``_sample_hardware_servos``), so the 3D twin follows the actual
+    commanded pose. Battery/range/line/host values are randomized.
+    """
+    import random
+
+    load_a = 0.4 + random.random() * 1.2
+    voltage = 8.2 - load_a * 0.35 + random.uniform(-0.05, 0.05)
+    pct = max(0.0, min(100.0, (voltage - 6.0) / (8.4 - 6.0) * 100.0))
+    mm = random.randint(120, 1800)
+    return {
+        "battery_voltage_v": round(voltage, 2),
+        "battery_percent": round(pct, 1),
+        "battery_current_a": round(load_a, 2),
+        "battery_power_w": round(voltage * load_a, 2),
+        "ultrasonic_mm": mm,
+        "distance_mm": mm,
+        "ultrasonic_distance_cm": round(mm / 10.0, 1),
+        "line_left": random.choice([0, 1]),
+        "line_middle": random.choice([0, 1]),
+        "line_right": random.choice([0, 1]),
+        "cpu_temp_c": round(45 + random.random() * 15, 1),
+        "cpu_percent": round(10 + random.random() * 40, 1),
+        "ram_percent": round(30 + random.random() * 30, 1),
+    }
 
 
 def build_sample_fn(executor: Optional[HardwareExecutor] = None):
@@ -798,6 +847,11 @@ def build_sample_fn(executor: Optional[HardwareExecutor] = None):
                 state = {"odometry_source": "open_loop_pwm"}
         else:
             state = {"odometry_source": "open_loop_pwm"}
+
+        # Local pseudo-robot: no real sensors. Generate plausible values so the
+        # portal's live metrics + 3D twin can be exercised without hardware.
+        if _simulate_enabled():
+            sensors.update(_simulated_sensors())
 
         # Battery current / power come from the power-sense estimator (sag model).
         # Reuse the 5 Hz sampler when it is running; otherwise sample once.

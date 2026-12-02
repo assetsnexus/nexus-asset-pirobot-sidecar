@@ -28,6 +28,10 @@ _apply_wired = False
 # slamming the shoulder into a mechanical stop while a button is held.
 _SHOULDER_STEP = 5
 
+# Camera tilt nudge per wheel tick / button repeat (slow). Configurable via
+# ANX_CAMERA_TILT_STEP_DEG so a mouse wheel can tilt the camera gently.
+_CAMERA_STEP = 2
+
 # Hold-to-move → (channel, toward_high_ui). Shoulder is handled separately in
 # hold_servo_action (armUp → toward 0°, armDown → toward 180°) as small nudges.
 _HOLD_HIGH: Dict[str, tuple[int, bool]] = {
@@ -209,18 +213,46 @@ def _shoulder_current_ui() -> int:
     return int(servo_limit(0).rest_deg)
 
 
+def _camera_step() -> int:
+    raw = (os.environ.get("ANX_CAMERA_TILT_STEP_DEG") or "").strip()
+    if not raw:
+        return _CAMERA_STEP
+    try:
+        return max(1, min(30, int(raw)))
+    except ValueError:
+        return _CAMERA_STEP
+
+
+def _camera_current_ui() -> int:
+    with _lock:
+        if 4 in _actual_ui:
+            return int(_actual_ui[4])
+        if 4 in _goals_ui:
+            return int(_goals_ui[4])
+    return int(servo_limit(4).rest_deg)
+
+
 def hold_servo_action(action: str) -> bool:
     """Map armUp/armDown/… to a slew goal.
 
     The absolute slider path (``servoSet`` / ``/anx/servos``) is a 1:1
     pass-through to the vendor firmware. Only these hold buttons nudge, so a
     held button cannot slam a joint into a mechanical stop.
+
+    Camera ``up``/``down`` nudge by ``ANX_CAMERA_TILT_STEP_DEG`` (default 2°) so
+    a mouse wheel tilts the camera gently instead of driving to the limit.
     """
     if action == "armUp":
         set_servo_angle(0, _shoulder_current_ui() - _SHOULDER_STEP)
         return True
     if action == "armDown":
         set_servo_angle(0, _shoulder_current_ui() + _SHOULDER_STEP)
+        return True
+    if action == "up":
+        set_servo_angle(4, _camera_current_ui() - _camera_step())
+        return True
+    if action == "down":
+        set_servo_angle(4, _camera_current_ui() + _camera_step())
         return True
     spec = _HOLD_HIGH.get(action)
     if spec is None:

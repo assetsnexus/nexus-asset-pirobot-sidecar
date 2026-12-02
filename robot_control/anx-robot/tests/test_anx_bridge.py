@@ -1313,3 +1313,53 @@ def test_servo_stall_auto_clear_disabled_stays_latched():
     time.sleep(0.02)
     assert guard.observe(0.1, False) is False
     assert guard.error() is not None
+
+
+def test_camera_tilt_nudges_by_step(monkeypatch):
+    """Camera up/down nudge by ANX_CAMERA_TILT_STEP_DEG (slow wheel tilt)."""
+    import anx_bridge.servo_positions as sp
+    import anx_bridge.servos as servos
+
+    class _Ch:
+        def __init__(self):
+            self.duty_cycle = 0
+
+    class _Fake:
+        def __init__(self):
+            self.pwm_servo = type("P", (), {"channels": [_Ch() for _ in range(8)]})()
+            self.nowPos = [90] * 8
+            self.initPos = [90] * 8
+            self.minPos = [0] * 8
+            self.maxPos = [180] * 8
+            self.goalPos = [90] * 8
+            self.lastPos = [90] * 8
+            self.bufferPos = [90.0] * 8
+            self.writes = []
+            self.paused = 0
+
+        def setPWM(self, channel, deg):
+            self.nowPos[channel] = int(deg)
+            self.writes.append((int(channel), int(deg)))
+
+        def stopWiggle(self):
+            self.paused += 1
+
+        def pause(self):
+            self.paused += 1
+
+    monkeypatch.setenv("ANX_SERVO_SLEW", "false")
+    monkeypatch.setenv("ANX_CAMERA_TILT_STEP_DEG", "2")
+    servos._armed = False  # noqa: SLF001
+    servos._primary_ctrl = None  # noqa: SLF001
+    servos._all_ctrls.clear()  # noqa: SLF001
+    sp._ctrl = None
+    sp._goals_ui.clear()
+    sp._actual_ui.clear()
+    sp._apply_wired = False
+    fake = _Fake()
+    sp.bind_servo_ctrl(fake)
+    assert sp.set_servo_angle(4, 90, ctrl=fake, immediate=True) == 90
+    assert sp.hold_servo_action("up")
+    assert sp._goals_ui[4] == 88
+    assert sp.hold_servo_action("down")
+    assert sp._goals_ui[4] == 90

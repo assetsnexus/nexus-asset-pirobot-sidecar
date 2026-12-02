@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 _DEFAULT_THRESHOLD_A = 2.5
 _DEFAULT_HOLD_S = 1.5
 _DEFAULT_COOLDOWN_S = 3.0
+# After a latch, clear automatically once the pack current has stayed below the
+# threshold this long. A transient surge (a brief jam) must not block control
+# forever; a persistent jam re-latches immediately. 0 disables auto-clear.
+_DEFAULT_AUTO_CLEAR_S = 15.0
 
 
 def _env_float(name: str, default: float) -> float:
@@ -47,6 +51,7 @@ class ServoStallGuard:
         threshold_a: Optional[float] = None,
         hold_s: Optional[float] = None,
         cooldown_s: Optional[float] = None,
+        auto_clear_s: Optional[float] = None,
     ) -> None:
         self.threshold_a = (
             threshold_a
@@ -61,20 +66,43 @@ class ServoStallGuard:
             if cooldown_s is not None
             else _env_float("ANX_SERVO_STALL_COOLDOWN_S", _DEFAULT_COOLDOWN_S)
         )
+        self.auto_clear_s = (
+            auto_clear_s
+            if auto_clear_s is not None
+            else _env_float("ANX_SERVO_STALL_AUTO_CLEAR_S", _DEFAULT_AUTO_CLEAR_S)
+        )
         self._lock = threading.Lock()
         self._over_since: Optional[float] = None
         self._error: Optional[dict] = None
         self._last_trip: float = 0.0
+        self._recovered_since: Optional[float] = None
 
     def observe(self, current_a: Optional[float], armed: bool) -> bool:
         """Feed one current sample. Returns True on the transition into a stall."""
-        if current_a is None or not armed:
+        if current_a is None:
             with self._lock:
                 self._over_since = None
             return False
         now = time.monotonic()
         with self._lock:
             if self._error is not None:
+                # Auto-clear once the current has been back to normal long enough.
+                if self.auto_clear_s > 0 and current_a < self.threshold_a:
+                    if self._recovered_since is None:
+                        self._recovered_since = now
+                    elif now - self._recovered_since >= self.auto_clear_s:
+                        self._error = None
+                        self._recovered_since = None
+                        logger.info(
+                            "servo stall auto-cleared after %.1fs below %.2fA",
+                            self.auto_clear_s,
+                            self.threshold_a,
+                        )
+                else:
+                    self._recovered_since = None
+                return False
+            if not armed:
+                self._over_since = None
                 return False
             if current_a < self.threshold_a:
                 self._over_since = None
@@ -120,6 +148,7 @@ class ServoStallGuard:
         with self._lock:
             self._error = None
             self._over_since = None
+            self._recovered_since = None
         logger.info("servo stall error cleared")
 
 

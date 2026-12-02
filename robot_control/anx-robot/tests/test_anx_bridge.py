@@ -1287,3 +1287,29 @@ def test_note_ui_control_arms_on_first_command(monkeypatch):
     bridge.note_ui_control(arm_servos=True)
     assert cs.is_control_powered() is True
     assert fake.writes and all(deg == 90 for _, deg in fake.writes)
+
+
+def test_servo_stall_auto_clears_after_cooldown():
+    """A transient surge must not block control forever: the latch clears once
+    the current has been back to normal for auto_clear_s."""
+    from anx_bridge.servo_stall import ServoStallGuard
+
+    guard = ServoStallGuard(threshold_a=1.0, hold_s=0.0, cooldown_s=0.0, auto_clear_s=0.05)
+    assert guard.observe(5.0, True) is True
+    assert guard.error() is not None
+    # Current back to normal but not yet long enough → still latched.
+    assert guard.observe(0.1, False) is False
+    assert guard.error() is not None
+    time.sleep(0.06)
+    assert guard.observe(0.1, False) is False
+    assert guard.error() is None
+
+
+def test_servo_stall_auto_clear_disabled_stays_latched():
+    from anx_bridge.servo_stall import ServoStallGuard
+
+    guard = ServoStallGuard(threshold_a=1.0, hold_s=0.0, cooldown_s=0.0, auto_clear_s=0.0)
+    assert guard.observe(5.0, True) is True
+    time.sleep(0.02)
+    assert guard.observe(0.1, False) is False
+    assert guard.error() is not None

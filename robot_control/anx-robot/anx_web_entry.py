@@ -1174,8 +1174,12 @@ def _start_adeept_control_websocket(flask_webapp) -> None:
             _orig_robot_ctrl = ws_mod.robotCtrl
 
             def _robot_ctrl_with_idle(command_input, response):
+                # Status polls (get_info) fire every few seconds; they must not
+                # arm servos, or a latched safety error is re-attempted (and
+                # logged) on every poll.
+                _read_only = {"get_info", "getInfo", "home"}
                 try:
-                    note_ui_control(arm_servos=command_input not in ("home",))
+                    note_ui_control(arm_servos=command_input not in _read_only)
                 except Exception:
                     pass
                 if command_input == "home":
